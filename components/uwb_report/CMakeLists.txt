@@ -1,0 +1,17 @@
+idf_component_register(
+    SRCS
+        "source/uwb_report.c"
+    INCLUDE_DIRS
+        "include"
+    REQUIRES
+        uwb_poc
+    PRIV_REQUIRES
+        esp_event
+        esp_netif
+        esp_timer
+        esp_wifi
+        freertos
+        log
+        lwip
+        nvs_flash
+)
