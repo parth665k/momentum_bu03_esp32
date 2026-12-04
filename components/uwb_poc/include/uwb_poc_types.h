@@ -24,6 +24,7 @@ typedef struct {
 
 typedef struct {
     uint16_t anchor_id;
+    uint16_t tag_id;
     float distance_m;
     uint32_t timestamp_ms;
     bool valid;

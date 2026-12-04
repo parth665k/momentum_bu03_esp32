@@ -3,6 +3,7 @@
 
 #include "esp_err.h"
 #include "esp_log.h"
+#include "uwb_report.h"
 
 #include "uwb_poc.h"
 #include "uwb_poc_config.h"
@@ -24,6 +25,14 @@ void app_main(void)
         ESP_LOGE(TAG, "uwb_poc_set_role failed: %s", esp_err_to_name(ret));
         return;
     }
+
+if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
+    ret = uwb_report_start();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "uwb_report_start failed: %s (ranging continues without Wi-Fi)",
+                 esp_err_to_name(ret));
+    }
+}
 
     ret = uwb_poc_start();
     if (ret != ESP_OK) {

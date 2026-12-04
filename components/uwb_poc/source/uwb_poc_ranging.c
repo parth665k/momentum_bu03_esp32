@@ -16,6 +16,7 @@ static const char *TAG = "UWB_RANGE";
 
 static SemaphoreHandle_t s_range_mutex;
 static uwb_range_t s_latest_range;
+static volatile uwb_poc_range_cb_t s_range_cb;
 
 static TaskHandle_t s_ranging_task_handle;
 static volatile bool s_ranging_stop_requested;
@@ -131,20 +132,30 @@ static uint64_t uwb_get_rx_timestamp_u64(void)
     return value;
 }
 
-static void uwb_poc_ranging_set_latest(float distance_m, bool valid)
+static void uwb_poc_ranging_set_latest(float distance_m, bool valid, uint16_t tag_id)
 {
+    uwb_range_t snapshot;
+
     uwb_poc_range_lock();
     s_latest_range.anchor_id = UWB_POC_DEFAULT_NODE_ID;
+    s_latest_range.tag_id = tag_id;
     s_latest_range.distance_m = distance_m;
     s_latest_range.timestamp_ms = uwb_port_get_time_ms();
     s_latest_range.valid = valid;
+    snapshot = s_latest_range;
     uwb_poc_range_unlock();
+
     uwb_poc_diag_update_range(distance_m, valid);
+
+    uwb_poc_range_cb_t cb = s_range_cb;
+    if (cb != NULL) {
+        cb(&snapshot);
+    }
 }
 
 static void uwb_poc_ranging_set_invalid(void)
 {
-    uwb_poc_ranging_set_latest(0.0f, false);
+    uwb_poc_ranging_set_latest(0.0f, false, 0);
 }
 
 static void uwb_clear_events(void)
@@ -475,7 +486,7 @@ static void uwb_anchor_step(void)
              tag_id,
              UWB_POC_DEFAULT_NODE_ID,
              distance_m);
-    uwb_poc_ranging_set_latest(distance_m, true);
+    uwb_poc_ranging_set_latest(distance_m, true, tag_id);
 }
 
 static void uwb_poc_ranging_task(void *arg)
@@ -520,12 +531,14 @@ esp_err_t uwb_poc_ranging_start(uwb_role_t role)
     s_ranging_role = role;
     s_ranging_stop_requested = false;
 
-    BaseType_t created = xTaskCreate(uwb_poc_ranging_task,
-                                     "uwb_range",
-                                     UWB_POC_RANGING_TASK_STACK_BYTES,
-                                     NULL,
-                                     UWB_POC_RANGING_TASK_PRIORITY,
-                                     &s_ranging_task_handle);
+    /* Core 1: Wi-Fi runs on core 0, keep it away from the UWB timing. */
+    BaseType_t created = xTaskCreatePinnedToCore(uwb_poc_ranging_task,
+                                                "uwb_range",
+                                                UWB_POC_RANGING_TASK_STACK_BYTES,
+                                                NULL,
+                                                UWB_POC_RANGING_TASK_PRIORITY,
+                                                &s_ranging_task_handle,
+                                                1);
     if (created != pdPASS) {
         s_ranging_task_handle = NULL;
         return ESP_ERR_NO_MEM;
@@ -579,4 +592,10 @@ esp_err_t uwb_poc_ranging_get_latest(uwb_range_t *range)
 esp_err_t uwb_poc_get_latest_range(uwb_range_t *range)
 {
     return uwb_poc_ranging_get_latest(range);
+}
+
+esp_err_t uwb_poc_set_range_callback(uwb_poc_range_cb_t cb)
+{
+    s_range_cb = cb;
+    return ESP_OK;
 }
