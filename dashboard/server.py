@@ -4,23 +4,23 @@ Momentum BU03 UWB dashboard server.
 
   anchors --UDP/JSON--> this server --WebSocket--> browser (static/index.html)
 
+Only real anchor packets are shown. Nothing is simulated: an anchor appears
+on the page when its first packet arrives, and shows OFFLINE if it goes quiet.
+
 Usage:
   pip install -r requirements.txt
-  python server.py --sim     # fake 3 anchors, no hardware needed
-  python server.py           # listen for real anchors on UDP 4210
+  python server.py
 
 Then open http://localhost:8080
 
 Anchor packet (one JSON object per UDP datagram):
   {"anchor":1,"tag":1,"dist":2.347,"seq":1042,"range_ok":1030,"range_bad":12}
-  - "dist" is omitted or null when a ranging exchange failed
+  - "dist" is null when a ranging exchange failed
   - "seq" increments per packet from that anchor, used to count lost packets
 """
 import argparse
 import asyncio
 import json
-import math
-import random
 import time
 from collections import deque
 from pathlib import Path
@@ -61,8 +61,11 @@ def ingest(pkt, ip=None):
     s = state.setdefault(
         aid, {"lost": 0, "seq": None, "hist": deque(maxlen=HIST_LEN)}
     )
-    if s["seq"] is not None and seq > s["seq"] + 1:
-        s["lost"] += seq - s["seq"] - 1
+    if s["seq"] is not None:
+        if seq > s["seq"] + 1:
+            s["lost"] += seq - s["seq"] - 1
+        elif seq < s["seq"]:
+            s["lost"] = 0  # anchor rebooted, counters restarted
     s["seq"] = seq
     s.update(
         ip=ip,
@@ -118,27 +121,6 @@ class AnchorUdp(asyncio.DatagramProtocol):
             ingest(pkt, addr[0])
 
 
-async def simulator():
-    """Fake three anchors so the UI can be tried without hardware."""
-    seq = {1: 0, 2: 0, 3: 0}
-    t0 = time.time()
-    while True:
-        for a in seq:
-            seq[a] += 1
-            d = 3 + 2 * math.sin(time.time() - t0 + a) + random.gauss(0, 0.02)
-            ingest(
-                {
-                    "anchor": a,
-                    "tag": 1,
-                    "dist": round(d, 3),
-                    "seq": seq[a],
-                    "range_ok": seq[a],
-                    "range_bad": 0,
-                }
-            )
-        await asyncio.sleep(0.04)
-
-
 async def index(request):
     return web.FileResponse(STATIC_DIR / "index.html")
 
@@ -160,7 +142,6 @@ async def main():
     ap = argparse.ArgumentParser(description="Momentum BU03 UWB dashboard")
     ap.add_argument("--udp-port", type=int, default=4210)
     ap.add_argument("--http-port", type=int, default=8080)
-    ap.add_argument("--sim", action="store_true", help="simulate 3 anchors")
     args = ap.parse_args()
 
     app = web.Application()
@@ -169,15 +150,11 @@ async def main():
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", args.http_port).start()
 
-    if args.sim:
-        sim_task = asyncio.create_task(simulator())  # keep a reference
-        print("simulator running (fake anchors 1-3)")
-    else:
-        loop = asyncio.get_running_loop()
-        await loop.create_datagram_endpoint(
-            AnchorUdp, local_addr=("0.0.0.0", args.udp_port)
-        )
-        print(f"listening for anchors on UDP {args.udp_port}")
+    loop = asyncio.get_running_loop()
+    await loop.create_datagram_endpoint(
+        AnchorUdp, local_addr=("0.0.0.0", args.udp_port)
+    )
+    print(f"listening for anchors on UDP {args.udp_port}")
     print(f"open http://localhost:{args.http_port}")
     await asyncio.Event().wait()
 
