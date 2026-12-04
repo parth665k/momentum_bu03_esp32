@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Momentum UWB Distance</title>
+<style>
+:root{--bg:#0f1318;--card:#171d25;--line:#2a323d;--txt:#e7ecf2;--mut:#8b97a6;--ok:#3ddc97;--warn:#ffb703;--bad:#ff5d73}
+*{box-sizing:border-box}
+body{margin:0 auto;background:var(--bg);color:var(--txt);font:15px/1.4 system-ui,sans-serif;padding:20px;max-width:1100px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+h1{font-size:20px;margin:0}
+.pill{padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid var(--line);color:var(--mut)}
+.pill.on{color:var(--ok);border-color:var(--ok)}
+#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px;margin-bottom:16px}
+.card{background:var(--card);border:1px solid var(--line);border-top:3px solid var(--c);border-radius:12px;padding:14px}
+.card h2{margin:0 0 6px;font-size:13px;color:var(--mut);font-weight:600;display:flex;justify-content:space-between}
+.dist{font-size:38px;font-weight:700;font-variant-numeric:tabular-nums}
+.dist small{font-size:16px;color:var(--mut);font-weight:500}
+.st{font-size:11px;font-weight:700}
+.live{color:var(--ok)}.stale{color:var(--warn)}.nofix{color:var(--bad)}
+.meta{margin-top:6px;font-size:12px;color:var(--mut);display:flex;gap:12px;flex-wrap:wrap}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+canvas{width:100%;height:320px;display:block}
+.empty{color:var(--mut);padding:30px;text-align:center;grid-column:1/-1}
+</style>
+</head>
+<body>
+<header>
+  <h1>UWB distance</h1>
+  <span id="conn" class="pill">connecting...</span>
+</header>
+<div id="cards"></div>
+<div class="panel"><canvas id="cv"></canvas></div>
+
+<script>
+const COLORS = ["#4cc9f0","#f72585","#b8f400","#ffb703","#9d4edd","#2ec4b6","#ff7b00","#8ecae6"];
+const WINDOW_S = 30;   // chart time window
+const STALE_S = 1.0;   // no packet for this long -> STALE
+
+const anchors = new Map();
+const cv = document.getElementById("cv");
+const cardsEl = document.getElementById("cards");
+const conn = document.getElementById("conn");
+
+function get(id) {
+  if (!anchors.has(id)) {
+    anchors.set(id, {id, dist: null, t: 0, hist: [], stamps: [], lost: 0, ok: 0, bad: 0});
+  }
+  return anchors.get(id);
+}
+
+function color(id) {
+  const ids = [...anchors.keys()].sort((a, b) => a - b);
+  return COLORS[ids.indexOf(id) % COLORS.length];
+}
+
+function apply(a, m) {
+  a.dist = m.dist;
+  a.lost = m.lost || 0;
+  a.ok = m.range_ok ?? 0;
+  a.bad = m.range_bad ?? 0;
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  const ws = new WebSocket(proto + location.host + "/ws");
+  ws.onopen = () => { conn.textContent = "connected"; conn.className = "pill on"; };
+  ws.onclose = () => {
+    conn.textContent = "reconnecting...";
+    conn.className = "pill";
+    setTimeout(connect, 1000);
+  };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    const now = Date.now() / 1000;
+    if (m.type === "snapshot") {
+      anchors.clear();
+      for (const [k, s] of Object.entries(m.anchors)) {
+        const a = get(Number(k));
+        apply(a, s);
+        a.t = now - s.age;
+        a.hist = s.hist.map(([age, d]) => [now - age, d]);
+      }
+    } else if (m.type === "reading") {
+      const a = get(m.anchor);
+      apply(a, m);
+      a.t = now;
+      a.stamps.push(now);
+      if (m.dist != null) a.hist.push([now, m.dist]);
+    }
+  };
+}
+
+function render() {
+  const now = Date.now() / 1000;
+  const list = [...anchors.values()].sort((a, b) => a.id - b.id);
+  for (const a of list) {
+    while (a.hist.length && a.hist[0][0] < now - WINDOW_S - 2) a.hist.shift();
+    while (a.stamps.length && a.stamps[0] < now - 1) a.stamps.shift();
+  }
+  cardsEl.innerHTML = list.length ? list.map(a => {
+    const age = now - a.t;
+    const st = age > STALE_S ? ["STALE", "stale"]
+             : a.dist == null ? ["NO FIX", "nofix"]
+             : ["LIVE", "live"];
+    const d = a.dist == null ? "-" : a.dist.toFixed(2);
+    return `<div class="card" style="--c:${color(a.id)}">
+      <h2><span>Anchor ${a.id}</span><span class="st ${st[1]}">${st[0]}</span></h2>
+      <div class="dist">${d} <small>m</small></div>
+      <div class="meta"><span>${a.stamps.length} Hz</span><span>lost ${a.lost}</span><span>ok ${a.ok} / bad ${a.bad}</span></div>
+    </div>`;
+  }).join("") : '<div class="empty">Waiting for anchors...</div>';
+  draw(list, now);
+}
+
+function draw(list, now) {
+  const g = cv.getContext("2d");
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+
+  const t0 = now - WINDOW_S;
+  let max = 1;
+  for (const a of list) for (const [t, d] of a.hist) if (t >= t0 && d > max) max = d;
+  max = Math.ceil(max * 1.1);
+
+  const L = 48, R = 14, T = 10, B = 22, pw = w - L - R, ph = h - T - B;
+  const X = t => L + (t - t0) / WINDOW_S * pw;
+  const Y = d => T + ph - d / max * ph;
+
+  g.font = "11px system-ui";
+  g.fillStyle = "#8b97a6";
+  g.strokeStyle = "#2a323d";
+  g.lineWidth = 1;
+  g.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const v = max * i / 4, y = Y(v);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
+    g.fillText(v.toFixed(1) + " m", L - 6, y + 4);
+  }
+  g.textAlign = "center";
+  for (let s = 0; s <= WINDOW_S; s += 10) {
+    g.fillText(s === 0 ? "now" : "-" + s + "s", X(now - s), h - 6);
+  }
+
+  for (const a of list) {
+    g.strokeStyle = color(a.id);
+    g.lineWidth = 2;
+    g.beginPath();
+    let prev = null;
+    for (const [t, d] of a.hist) {
+      if (t < t0) continue;
+      if (prev === null || t - prev > 0.5) g.moveTo(X(t), Y(d));
+      else g.lineTo(X(t), Y(d));
+      prev = t;
+    }
+    g.stroke();
+  }
+}
+
+setInterval(render, 100);
+connect();
+</script>
+</body>
+</html>
