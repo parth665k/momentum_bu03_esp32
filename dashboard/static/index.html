@@ -1,0 +1,452 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Momentum UWB Distance</title>
+<style>
+:root{--bg:#0f1318;--card:#171d25;--line:#2a323d;--txt:#e7ecf2;--mut:#8b97a6;--ok:#3ddc97;--warn:#ffb703;--bad:#ff5d73}
+*{box-sizing:border-box}
+body{margin:0 auto;background:var(--bg);color:var(--txt);font:15px/1.4 system-ui,sans-serif;padding:20px;max-width:1200px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:16px}
+h1{font-size:20px;margin:0}
+h3{margin:0 0 6px;font-size:13px;color:var(--mut);font-weight:600}
+.pill{padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid var(--line);color:var(--mut)}
+.pill.on{color:var(--ok);border-color:var(--ok)}
+#cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-bottom:10px}
+.anchor-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+.anchor-controls button{background:#171d25;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 11px;font:inherit;cursor:pointer}
+.anchor-controls button.on{border-color:var(--ok);color:var(--ok)}
+.anchor-controls .note{font-size:12px;color:var(--mut)}
+.card{background:var(--card);border:1px solid var(--line);border-top:3px solid var(--c);border-radius:12px;padding:14px;transition:opacity .2s}
+.card.off{opacity:.45}
+.card h2{margin:0 0 6px;font-size:13px;color:var(--mut);font-weight:600;display:flex;justify-content:space-between}
+.dist{font-size:38px;font-weight:700;font-variant-numeric:tabular-nums}
+.dist small{font-size:16px;color:var(--mut);font-weight:500}
+.card.off .dist{color:var(--mut)}
+.st{font-size:11px;font-weight:700}
+.st.live{color:var(--ok)}.st.nofix{color:var(--bad)}.st.off{color:var(--mut)}
+.meta{margin-top:4px;font-size:12px;color:var(--mut)}
+.pos{display:flex;gap:6px;align-items:center;margin-top:8px;font-size:12px;color:var(--mut)}
+.pos input{width:66px;background:#0f1318;border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:3px 6px;font:inherit}
+.pos input.def{border-style:dashed;border-color:var(--warn)}
+#hint{display:none;font-size:12px;color:var(--warn);margin-bottom:10px}
+#empty{display:none;color:var(--mut);padding:26px;text-align:center;border:1px dashed var(--line);border-radius:12px;margin-bottom:12px}
+.grid2{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+@media(max-width:860px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+#readout{font-size:13px;min-height:20px;margin-bottom:6px}
+canvas{width:100%;height:400px;display:block}
+</style>
+</head>
+<body>
+<header>
+  <h1>UWB distance</h1>
+  <span id="conn" class="pill">connecting...</span>
+</header>
+
+<div class="anchor-controls" id="anchorControls"></div>
+<div id="empty">Waiting for the active anchor's real UDP packets...</div>
+<div id="cards"></div>
+<div id="hint">Dashed boxes: anchor position not set yet. Enter where each anchor really is (metres, same origin and axes for all), otherwise the position is wrong.</div>
+
+<div class="grid2">
+  <div class="panel">
+    <h3>Position (circle radius = measured distance)</h3>
+    <div id="readout"></div>
+    <canvas id="map"></canvas>
+  </div>
+  <div class="panel">
+    <h3>Distance history</h3>
+    <canvas id="cv"></canvas>
+  </div>
+</div>
+
+<script>
+const COLORS = ["#4cc9f0","#f72585","#b8f400","#ffb703","#9d4edd","#2ec4b6","#ff7b00","#8ecae6"];
+const WINDOW_S = 30;   // history chart window
+const LIVE_S = 1.0;    // no packet for this long -> OFFLINE
+const TRAIL_N = 40;    // tag trail length on the map
+const DEFAULT_POS = [];
+const LS_KEY = "uwb.anchorPos.v1";
+const ACTIVE_KEY = "uwb.activeAnchors.v1";
+const DEFAULT_ACTIVE = [1]; // Anchor 1 enabled; Anchors 2 and 3 disabled by default.
+const OPTIONAL_ANCHORS = [2, 3];
+let activeAnchors = new Set(DEFAULT_ACTIVE);
+try {
+  const stored = JSON.parse(localStorage.getItem(ACTIVE_KEY) || "null");
+  if (Array.isArray(stored)) activeAnchors = new Set([1, ...stored.filter(v => [2, 3].includes(Number(v))).map(Number)]);
+} catch (e) { activeAnchors = new Set(DEFAULT_ACTIVE); }
+
+const anchors = new Map();
+const cardsEl = document.getElementById("cards");
+const anchorControlsEl = document.getElementById("anchorControls");
+const emptyEl = document.getElementById("empty");
+const hintEl = document.getElementById("hint");
+const readoutEl = document.getElementById("readout");
+const conn = document.getElementById("conn");
+const mapCv = document.getElementById("map");
+const histCv = document.getElementById("cv");
+const trail = [];
+
+let savedPos = {};
+try { savedPos = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); } catch (e) { savedPos = {}; }
+function savePos() { try { localStorage.setItem(LS_KEY, JSON.stringify(savedPos)); } catch (e) {} }
+
+function renderAnchorControls() {
+  anchorControlsEl.replaceChildren();
+  const main = document.createElement("span");
+  main.className = "note";
+  main.textContent = "Anchor 1 is enabled. Optional anchors:";
+  anchorControlsEl.appendChild(main);
+  for (const id of OPTIONAL_ANCHORS) {
+    const enabled = activeAnchors.has(id);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = enabled ? "on" : "";
+    button.textContent = `Anchor ${id}: ${enabled ? "ON" : "OFF"} (click to ${enabled ? "disable" : "activate"})`;
+    button.addEventListener("click", () => {
+      if (activeAnchors.has(id)) activeAnchors.delete(id); else activeAnchors.add(id);
+      try { localStorage.setItem(ACTIVE_KEY, JSON.stringify([...activeAnchors])); } catch (e) {}
+      // Reload requests a fresh server snapshot; a newly enabled anchor appears only if it has sent real data.
+      location.reload();
+    });
+    anchorControlsEl.appendChild(button);
+  }
+  const note = document.createElement("span");
+  note.className = "note";
+  note.textContent = "Disabled anchors are hidden and their packets are ignored by this view.";
+  anchorControlsEl.appendChild(note);
+}
+
+function anchorPos(id) {
+  if (savedPos[id]) return {x: savedPos[id][0], y: savedPos[id][1], isDefault: false};
+  const d = DEFAULT_POS[id - 1] || [0, 0];
+  return {x: d[0], y: d[1], isDefault: true};
+}
+function color(id) { return COLORS[((id % COLORS.length) + COLORS.length) % COLORS.length]; }
+function rgba(hex, a) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+}
+
+/* ---------- anchors and cards (built once per anchor, then updated in place) ---------- */
+function get(id) {
+  let a = anchors.get(id);
+  if (a) return a;
+  a = {id, dist: null, t: 0, hist: [], stamps: [], lost: 0, ok: 0, bad: 0, ip: "", live: false};
+  const el = document.createElement("div");
+  el.className = "card off";
+  el.style.setProperty("--c", color(id));
+  el.innerHTML =
+    `<h2><span>Anchor ${id}</span><span class="st off">OFFLINE</span></h2>
+     <div class="dist"><span class="dv">-</span> <small>m</small></div>
+     <div class="meta"></div>
+     <div class="pos">x <input type="number" step="0.01" class="px"> y <input type="number" step="0.01" class="py"> m</div>`;
+  a.el = el;
+  a.st = el.querySelector(".st");
+  a.dv = el.querySelector(".dv");
+  a.meta = el.querySelector(".meta");
+  a.px = el.querySelector(".px");
+  a.py = el.querySelector(".py");
+  const p = anchorPos(id);
+  a.px.value = p.x; a.py.value = p.y;
+  if (p.isDefault) { a.px.classList.add("def"); a.py.classList.add("def"); }
+  const onEdit = () => {
+    const x = parseFloat(a.px.value), y = parseFloat(a.py.value);
+    if (isFinite(x) && isFinite(y)) {
+      savedPos[id] = [x, y]; savePos();
+      a.px.classList.remove("def"); a.py.classList.remove("def");
+    }
+  };
+  a.px.addEventListener("input", onEdit);
+  a.py.addEventListener("input", onEdit);
+  anchors.set(id, a);
+  [...anchors.values()].sort((p, q) => p.id - q.id).forEach(x => cardsEl.appendChild(x.el));
+  return a;
+}
+
+function apply(a, m) {
+  a.dist = m.dist;
+  a.lost = m.lost || 0;
+  a.ok = m.range_ok ?? 0;
+  a.bad = m.range_bad ?? 0;
+  if (m.ip) a.ip = m.ip;
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss://" : "ws://";
+  const ws = new WebSocket(proto + location.host + "/ws");
+  ws.onopen = () => { conn.textContent = "connected"; conn.className = "pill on"; };
+  ws.onclose = () => {
+    conn.textContent = "reconnecting...";
+    conn.className = "pill";
+    setTimeout(connect, 1000);
+  };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    const now = Date.now() / 1000;
+    if (m.type === "snapshot") {
+      for (const [k, s] of Object.entries(m.anchors)) {
+        const id = Number(k);
+        if (!activeAnchors.has(id)) continue;
+        const a = get(id);
+        apply(a, s);
+        a.t = now - s.age;
+        a.hist = s.hist.map(([age, d]) => [now - age, d]);
+      }
+    } else if (m.type === "reading") {
+      const id = Number(m.anchor);
+      if (!activeAnchors.has(id)) return;
+      const a = get(id);
+      apply(a, m);
+      a.t = now;
+      a.stamps.push(now);
+      if (m.dist != null) a.hist.push([now, m.dist]);
+    }
+  };
+}
+
+/* ---------- position solver ---------- */
+// SOLVER-START
+function circleIntersections(a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y, D = Math.hypot(dx, dy);
+  if (D < 1e-9) return {pts: [], ok: false};
+  if (D > a.d + b.d || D < Math.abs(a.d - b.d)) {
+    // circles do not touch: best compromise is on the line between the anchors
+    const t = a.d / ((a.d + b.d) || 1);
+    return {pts: [{x: a.x + dx * t, y: a.y + dy * t}], ok: false};
+  }
+  const l = (a.d * a.d - b.d * b.d + D * D) / (2 * D);
+  const h = Math.sqrt(Math.max(0, a.d * a.d - l * l));
+  const ux = dx / D, uy = dy / D;
+  const bx = a.x + ux * l, by = a.y + uy * l;
+  return {pts: [{x: bx - uy * h, y: by + ux * h}, {x: bx + uy * h, y: by - ux * h}], ok: true};
+}
+
+function farthestPair(p) {
+  let bi = 0, bj = 1, bd = -1;
+  for (let i = 0; i < p.length; i++) for (let j = i + 1; j < p.length; j++) {
+    const d = Math.hypot(p[i].x - p[j].x, p[i].y - p[j].y);
+    if (d > bd) { bd = d; bi = i; bj = j; }
+  }
+  return [p[bi], p[bj]];
+}
+
+// p = [{x, y, d}] one entry per live anchor. Returns null, or {kind, pts, rms?}
+//   kind "fix"   one position (3+ anchors, not in a line)
+//   kind "two"   two mirror-image positions (2 anchors, or anchors in a line)
+//   kind "noint" circles do not intersect (bad anchor positions or bad distances)
+function solve(p) {
+  const n = p.length;
+  if (n < 2) return null;
+  if (n === 2) {
+    const r = circleIntersections(p[0], p[1]);
+    return {kind: r.ok ? "two" : "noint", pts: r.pts};
+  }
+  let s11 = 0, s12 = 0, s22 = 0, t1 = 0, t2 = 0;
+  const x0 = p[0].x, y0 = p[0].y, d0 = p[0].d;
+  for (let i = 1; i < n; i++) {
+    const ax = 2 * (p[i].x - x0), ay = 2 * (p[i].y - y0);
+    const b = d0 * d0 - p[i].d * p[i].d + p[i].x * p[i].x + p[i].y * p[i].y - x0 * x0 - y0 * y0;
+    s11 += ax * ax; s12 += ax * ay; s22 += ay * ay; t1 += ax * b; t2 += ay * b;
+  }
+  const det = s11 * s22 - s12 * s12;
+  const scale = s11 + s22;
+  if (!(det > 1e-3 * scale * scale)) {   // anchors (almost) in a line: position is mirrored
+    const [a, b] = farthestPair(p);
+    const r = circleIntersections(a, b);
+    return {kind: r.ok ? "two" : "noint", pts: r.pts};
+  }
+  let x = (t1 * s22 - t2 * s12) / det, y = (s11 * t2 - s12 * t1) / det;
+  for (let it = 0; it < 6; it++) {       // refine on the real distance residuals
+    let a11 = 0, a12 = 0, a22 = 0, g1 = 0, g2 = 0;
+    for (const q of p) {
+      const dx = x - q.x, dy = y - q.y, r = Math.hypot(dx, dy) || 1e-9;
+      const ux = dx / r, uy = dy / r, e = r - q.d;
+      a11 += ux * ux; a12 += ux * uy; a22 += uy * uy; g1 += ux * e; g2 += uy * e;
+    }
+    const dd = a11 * a22 - a12 * a12;
+    if (Math.abs(dd) < 1e-12) break;
+    x -= (g1 * a22 - g2 * a12) / dd;
+    y -= (a11 * g2 - a12 * g1) / dd;
+  }
+  let ss = 0;
+  for (const q of p) { const e = Math.hypot(x - q.x, y - q.y) - q.d; ss += e * e; }
+  return {kind: "fix", pts: [{x, y}], rms: Math.sqrt(ss / n)};
+}
+// SOLVER-END
+
+/* ---------- drawing ---------- */
+function fit(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  return {g, w, h};
+}
+
+function drawMap(list) {
+  const {g, w, h} = fit(mapCv);
+  const liveList = list.filter(a => a.live).map(a => {
+    const p = anchorPos(a.id);
+    return {a, x: p.x, y: p.y, d: a.dist};
+  });
+  const est = solve(liveList);
+
+  if (est && est.kind === "fix") { trail.push(est.pts[0]); if (trail.length > TRAIL_N) trail.shift(); }
+  if (liveList.length < 2) trail.length = 0;
+
+  // readout line
+  let txt;
+  if (!list.length) txt = "No anchors yet.";
+  else if (liveList.length === 0) txt = "No anchor is reporting a distance right now.";
+  else if (liveList.length === 1) txt = "1 anchor live. At least 2 are needed for a position.";
+  else if (est.kind === "fix") {
+    const p = est.pts[0];
+    txt = `Tag at (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) m, fit error ${(est.rms * 100).toFixed(1)} cm, ${liveList.length} anchors`;
+  } else if (est.kind === "two") {
+    txt = liveList.length === 2
+      ? "2 anchors: the tag is at one of the two marked points. A third anchor picks the right one."
+      : "Anchors are in a line, so the position is mirrored. Move one anchor off the line.";
+  } else txt = "Circles do not meet. Check the anchor positions you entered.";
+  readoutEl.textContent = txt;
+
+  // view bounds (equal scale on both axes)
+  const xs = [], ys = [];
+  for (const a of list) { const p = anchorPos(a.id); xs.push(p.x); ys.push(p.y); }
+  for (const q of liveList) { xs.push(q.x - q.d, q.x + q.d); ys.push(q.y - q.d, q.y + q.d); }
+  if (est) for (const p of est.pts) { xs.push(p.x); ys.push(p.y); }
+  if (!xs.length) { xs.push(-1, 4); ys.push(-1, 4); }
+  const minX = Math.floor(Math.min(...xs) - 0.5), maxX = Math.ceil(Math.max(...xs) + 0.5);
+  const minY = Math.floor(Math.min(...ys) - 0.5), maxY = Math.ceil(Math.max(...ys) + 0.5);
+  const L = 36, R = 10, T = 8, B = 22, pw = w - L - R, ph = h - T - B;
+  const sc = Math.min(pw / (maxX - minX), ph / (maxY - minY));
+  const ox = L + (pw - (maxX - minX) * sc) / 2, oy = T + (ph - (maxY - minY) * sc) / 2;
+  const X = x => ox + (x - minX) * sc, Y = y => oy + (maxY - y) * sc;
+
+  g.save();
+  g.beginPath(); g.rect(X(minX), Y(maxY), (maxX - minX) * sc, (maxY - minY) * sc); g.clip();
+
+  // grid
+  const span = Math.max(maxX - minX, maxY - minY);
+  const step = [0.5, 1, 2, 5, 10, 20].find(s => span / s <= 10) || 50;
+  g.lineWidth = 1; g.strokeStyle = "#2a323d";
+  for (let x = Math.ceil(minX / step) * step; x <= maxX; x += step) {
+    g.beginPath(); g.moveTo(X(x), Y(minY)); g.lineTo(X(x), Y(maxY)); g.stroke();
+  }
+  for (let y = Math.ceil(minY / step) * step; y <= maxY; y += step) {
+    g.beginPath(); g.moveTo(X(minX), Y(y)); g.lineTo(X(maxX), Y(y)); g.stroke();
+  }
+
+  // circles
+  for (const q of liveList) {
+    const c = color(q.a.id);
+    g.beginPath(); g.arc(X(q.x), Y(q.y), q.d * sc, 0, Math.PI * 2);
+    g.fillStyle = rgba(c, 0.06); g.fill();
+    g.strokeStyle = rgba(c, 0.85); g.lineWidth = 1.5; g.stroke();
+  }
+
+  // tag trail
+  if (trail.length > 1) {
+    g.strokeStyle = "rgba(231,236,242,0.35)"; g.lineWidth = 2; g.beginPath();
+    trail.forEach((p, i) => i ? g.lineTo(X(p.x), Y(p.y)) : g.moveTo(X(p.x), Y(p.y)));
+    g.stroke();
+  }
+  g.restore();
+
+  // axis labels
+  g.font = "11px system-ui"; g.fillStyle = "#8b97a6";
+  g.textAlign = "center";
+  for (let x = Math.ceil(minX / step) * step; x <= maxX; x += step) g.fillText(+x.toFixed(2), X(x), h - 6);
+  g.textAlign = "right";
+  for (let y = Math.ceil(minY / step) * step; y <= maxY; y += step) g.fillText(+y.toFixed(2), L - 6, Y(y) + 4);
+
+  // anchors
+  g.textAlign = "center";
+  for (const a of list) {
+    const p = anchorPos(a.id), c = color(a.id), px = X(p.x), py = Y(p.y);
+    if (a.live) { g.fillStyle = c; g.fillRect(px - 5, py - 5, 10, 10); g.fillStyle = "#e7ecf2"; g.fillText(`A${a.id}`, px, py - 10); }
+    else { g.strokeStyle = "#8b97a6"; g.lineWidth = 1; g.strokeRect(px - 5, py - 5, 10, 10); g.fillStyle = "#8b97a6"; g.fillText(`A${a.id} offline`, px, py - 10); }
+  }
+
+  // tag
+  if (est) {
+    if (est.kind === "fix") {
+      const p = est.pts[0], px = X(p.x), py = Y(p.y);
+      g.beginPath(); g.arc(px, py, 7, 0, Math.PI * 2); g.fillStyle = "#ffffff"; g.fill();
+      g.strokeStyle = "#0f1318"; g.lineWidth = 2; g.stroke();
+      g.fillStyle = "#e7ecf2"; g.fillText(`TAG (${p.x.toFixed(2)}, ${p.y.toFixed(2)})`, px, py - 13);
+    } else {
+      for (const p of est.pts) {
+        const px = X(p.x), py = Y(p.y);
+        g.beginPath(); g.arc(px, py, 7, 0, Math.PI * 2);
+        g.setLineDash([3, 3]); g.strokeStyle = "#ffffff"; g.lineWidth = 1.5; g.stroke(); g.setLineDash([]);
+        g.fillStyle = "#e7ecf2"; g.fillText("?", px, py + 4);
+      }
+    }
+  }
+}
+
+function drawChart(list, now) {
+  const {g, w, h} = fit(histCv);
+  const t0 = now - WINDOW_S;
+  let max = 1;
+  for (const a of list) for (const [t, d] of a.hist) if (t >= t0 && d > max) max = d;
+  max = Math.ceil(max * 1.1);
+  const L = 48, R = 14, T = 10, B = 22, pw = w - L - R, ph = h - T - B;
+  const X = t => L + (t - t0) / WINDOW_S * pw, Y = d => T + ph - d / max * ph;
+  g.font = "11px system-ui"; g.fillStyle = "#8b97a6"; g.strokeStyle = "#2a323d"; g.lineWidth = 1;
+  g.textAlign = "right";
+  for (let i = 0; i <= 4; i++) {
+    const v = max * i / 4, y = Y(v);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke();
+    g.fillText(v.toFixed(1) + " m", L - 6, y + 4);
+  }
+  g.textAlign = "center";
+  for (let s = 0; s <= WINDOW_S; s += 10) g.fillText(s === 0 ? "now" : "-" + s + "s", X(now - s), h - 6);
+  for (const a of list) {
+    g.strokeStyle = color(a.id); g.lineWidth = 2; g.beginPath();
+    let prev = null;
+    for (const [t, d] of a.hist) {
+      if (t < t0) continue;
+      if (prev === null || t - prev > 0.5) g.moveTo(X(t), Y(d)); else g.lineTo(X(t), Y(d));
+      prev = t;
+    }
+    g.stroke();
+  }
+}
+
+function render() {
+  const now = Date.now() / 1000;
+  const list = [...anchors.values()].sort((a, b) => a.id - b.id);
+  emptyEl.style.display = list.length ? "none" : "block";
+  let anyDefault = false;
+  for (const a of list) {
+    while (a.hist.length && a.hist[0][0] < now - WINDOW_S - 2) a.hist.shift();
+    while (a.stamps.length && a.stamps[0] < now - 1) a.stamps.shift();
+    const off = now - a.t >= LIVE_S;
+    a.live = !off && a.dist != null;
+    a.el.classList.toggle("off", off);
+    const s = off ? ["OFFLINE", "off"] : a.dist == null ? ["NO FIX", "nofix"] : ["LIVE", "live"];
+    a.st.textContent = s[0]; a.st.className = "st " + s[1];
+    a.dv.textContent = a.live ? a.dist.toFixed(2) : "-";
+    a.meta.textContent = `${a.stamps.length} Hz, lost ${a.lost}, ok ${a.ok} / bad ${a.bad}` + (a.ip ? `, ${a.ip}` : "");
+    if (a.px.classList.contains("def")) anyDefault = true;
+  }
+  hintEl.style.display = anyDefault ? "block" : "none";
+  drawMap(list);
+  drawChart(list, now);
+}
+
+renderAnchorControls();
+setInterval(render, 100);
+connect();
+</script>
+</body>
+</html>
