@@ -57,7 +57,11 @@ def ingest(pkt, ip=None):
     dist = pkt.get("dist")
     dist = float(dist) if isinstance(dist, (int, float)) else None
     now = time.time()
-
+    print(
+    f"UDP RX | source={ip} | anchor={aid} | tag={pkt.get('tag')} "
+    f"| seq={seq} | distance={dist}",
+    flush=True
+    )
     s = state.setdefault(
         aid, {"lost": 0, "seq": None, "hist": deque(maxlen=HIST_LEN)}
     )

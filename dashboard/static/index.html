@@ -14,6 +14,10 @@ h3{margin:0 0 6px;font-size:13px;color:var(--mut);font-weight:600}
 .pill{padding:3px 10px;border-radius:999px;font-size:12px;border:1px solid var(--line);color:var(--mut)}
 .pill.on{color:var(--ok);border-color:var(--ok)}
 #cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-bottom:10px}
+.anchor-controls{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+.anchor-controls button{background:#171d25;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:7px 11px;font:inherit;cursor:pointer}
+.anchor-controls button.on{border-color:var(--ok);color:var(--ok)}
+.anchor-controls .note{font-size:12px;color:var(--mut)}
 .card{background:var(--card);border:1px solid var(--line);border-top:3px solid var(--c);border-radius:12px;padding:14px;transition:opacity .2s}
 .card.off{opacity:.45}
 .card h2{margin:0 0 6px;font-size:13px;color:var(--mut);font-weight:600;display:flex;justify-content:space-between}
@@ -41,7 +45,8 @@ canvas{width:100%;height:400px;display:block}
   <span id="conn" class="pill">connecting...</span>
 </header>
 
-<div id="empty">Waiting for anchors... they appear here when their first packet arrives.</div>
+<div class="anchor-controls" id="anchorControls"></div>
+<div id="empty">Waiting for the active anchor's real UDP packets...</div>
 <div id="cards"></div>
 <div id="hint">Dashed boxes: anchor position not set yet. Enter where each anchor really is (metres, same origin and axes for all), otherwise the position is wrong.</div>
 
@@ -62,11 +67,20 @@ const COLORS = ["#4cc9f0","#f72585","#b8f400","#ffb703","#9d4edd","#2ec4b6","#ff
 const WINDOW_S = 30;   // history chart window
 const LIVE_S = 1.0;    // no packet for this long -> OFFLINE
 const TRAIL_N = 40;    // tag trail length on the map
-const DEFAULT_POS = [[0,0],[3,0],[3,3],[0,3]];  // placeholders until you enter real ones
+const DEFAULT_POS = [];
 const LS_KEY = "uwb.anchorPos.v1";
+const ACTIVE_KEY = "uwb.activeAnchors.v1";
+const DEFAULT_ACTIVE = [1]; // Anchor 1 enabled; Anchors 2 and 3 disabled by default.
+const OPTIONAL_ANCHORS = [2, 3];
+let activeAnchors = new Set(DEFAULT_ACTIVE);
+try {
+  const stored = JSON.parse(localStorage.getItem(ACTIVE_KEY) || "null");
+  if (Array.isArray(stored)) activeAnchors = new Set([1, ...stored.filter(v => [2, 3].includes(Number(v))).map(Number)]);
+} catch (e) { activeAnchors = new Set(DEFAULT_ACTIVE); }
 
 const anchors = new Map();
 const cardsEl = document.getElementById("cards");
+const anchorControlsEl = document.getElementById("anchorControls");
 const emptyEl = document.getElementById("empty");
 const hintEl = document.getElementById("hint");
 const readoutEl = document.getElementById("readout");
@@ -79,9 +93,35 @@ let savedPos = {};
 try { savedPos = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); } catch (e) { savedPos = {}; }
 function savePos() { try { localStorage.setItem(LS_KEY, JSON.stringify(savedPos)); } catch (e) {} }
 
+function renderAnchorControls() {
+  anchorControlsEl.replaceChildren();
+  const main = document.createElement("span");
+  main.className = "note";
+  main.textContent = "Anchor 1 is enabled. Optional anchors:";
+  anchorControlsEl.appendChild(main);
+  for (const id of OPTIONAL_ANCHORS) {
+    const enabled = activeAnchors.has(id);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = enabled ? "on" : "";
+    button.textContent = `Anchor ${id}: ${enabled ? "ON" : "OFF"} (click to ${enabled ? "disable" : "activate"})`;
+    button.addEventListener("click", () => {
+      if (activeAnchors.has(id)) activeAnchors.delete(id); else activeAnchors.add(id);
+      try { localStorage.setItem(ACTIVE_KEY, JSON.stringify([...activeAnchors])); } catch (e) {}
+      // Reload requests a fresh server snapshot; a newly enabled anchor appears only if it has sent real data.
+      location.reload();
+    });
+    anchorControlsEl.appendChild(button);
+  }
+  const note = document.createElement("span");
+  note.className = "note";
+  note.textContent = "Disabled anchors are hidden and their packets are ignored by this view.";
+  anchorControlsEl.appendChild(note);
+}
+
 function anchorPos(id) {
   if (savedPos[id]) return {x: savedPos[id][0], y: savedPos[id][1], isDefault: false};
-  const d = DEFAULT_POS[id - 1] || [id - 1, 0];
+  const d = DEFAULT_POS[id - 1] || [0, 0];
   return {x: d[0], y: d[1], isDefault: true};
 }
 function color(id) { return COLORS[((id % COLORS.length) + COLORS.length) % COLORS.length]; }
@@ -148,13 +188,17 @@ function connect() {
     const now = Date.now() / 1000;
     if (m.type === "snapshot") {
       for (const [k, s] of Object.entries(m.anchors)) {
-        const a = get(Number(k));
+        const id = Number(k);
+        if (!activeAnchors.has(id)) continue;
+        const a = get(id);
         apply(a, s);
         a.t = now - s.age;
         a.hist = s.hist.map(([age, d]) => [now - age, d]);
       }
     } else if (m.type === "reading") {
-      const a = get(m.anchor);
+      const id = Number(m.anchor);
+      if (!activeAnchors.has(id)) return;
+      const a = get(id);
       apply(a, m);
       a.t = now;
       a.stamps.push(now);
@@ -400,6 +444,7 @@ function render() {
   drawChart(list, now);
 }
 
+renderAnchorControls();
 setInterval(render, 100);
 connect();
 </script>
