@@ -314,6 +314,7 @@ static void uwb_tag_step(uint8_t *seq)
                    UWB_POC_DEFAULT_NODE_ID,
                    0);
 
+    uwb_poc_diag_tag_event(UWB_TAG_EV_POLL, 0);
     uwb_clear_events();
     dwt_setrxaftertxdelay(UWB_RX_AFTER_TX_DELAY_UUS);
     dwt_setrxtimeout(UWB_RX_TIMEOUT_UUS);
@@ -345,6 +346,7 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, *seq)) {
              resp[4], resp[5], resp[6], resp[7]);
 
     uwb_poc_diag_inc_rx_error();
+    uwb_poc_diag_tag_event(UWB_TAG_EV_RESP_BAD, 0);
     uwb_poc_ranging_set_invalid();
     return;
 }
@@ -372,12 +374,14 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, *seq)) {
         ESP_LOGW(TAG, "FINAL late: target=0x%08lX now=0x%08lX",
                  (unsigned long)final_tx_time,
                  (unsigned long)dwt_readsystimestamphi32());
+        uwb_poc_diag_tag_event(UWB_TAG_EV_FINAL_LATE, anchor_id);
         uwb_poc_ranging_set_invalid();
         (*seq)++;
         vTaskDelay(pdMS_TO_TICKS(20));
         return;
     }
 
+    uwb_poc_diag_tag_event(UWB_TAG_EV_FINAL_OK, anchor_id);
     (*seq)++;
     vTaskDelay(pdMS_TO_TICKS(20));
 }

@@ -48,4 +48,9 @@ typedef struct {
     uint32_t range_invalid_count;
     uint32_t last_range_ms;
     float last_range_m;
+    uint32_t tag_poll_count;       /* Polls attempted */
+    uint32_t tag_final_ok_count;   /* Resp received and Final transmitted */
+    uint32_t tag_final_late_count; /* Resp received but Final missed its slot */
+    uint32_t tag_resp_bad_count;   /* a frame arrived but it was not our Resp */
+    uint16_t tag_last_anchor_id;   /* anchor that answered most recently */
 } uwb_diag_t;

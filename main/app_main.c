@@ -41,20 +41,7 @@ if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
     }
 
     while (1) {
-        uwb_range_t range = {0};
         uwb_diag_t diag = {0};
-
-        if (uwb_poc_get_latest_range(&range) == ESP_OK) {
-            if (range.valid) {
-                ESP_LOGI(TAG,
-                         "Range: anchor=%u distance=%.2f m timestamp=%lu",
-                         range.anchor_id,
-                         range.distance_m,
-                         (unsigned long)range.timestamp_ms);
-            } else {
-                ESP_LOGW(TAG, "Range: not valid yet");
-            }
-        }
 
         if (uwb_poc_get_diag(&diag) == ESP_OK) {
             ESP_LOGI(TAG,
@@ -69,6 +56,42 @@ if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
                      (unsigned long)diag.rx_error_count,
                      (unsigned long)diag.range_ok_count,
                      (unsigned long)diag.range_invalid_count);
+
+            if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_TAG) {
+                /* The tag never computes a distance (the anchor does), so
+                 * show how the exchanges are going instead. */
+                const uint32_t answered = diag.tag_final_ok_count +
+                                          diag.tag_final_late_count +
+                                          diag.tag_resp_bad_count;
+                const uint32_t no_resp = (diag.tag_poll_count > answered)
+                                             ? diag.tag_poll_count - answered
+                                             : 0U;
+                const unsigned pct = (diag.tag_poll_count > 0U)
+                                         ? (unsigned)((100ULL * diag.tag_final_ok_count) /
+                                                      diag.tag_poll_count)
+                                         : 0U;
+                ESP_LOGI(TAG,
+                         "TAG exchanges: polls=%lu completed=%lu (%u%%) no_resp=%lu "
+                         "bad_resp=%lu final_late=%lu last_anchor=%u "
+                         "(distance is computed and shown on the anchor)",
+                         (unsigned long)diag.tag_poll_count,
+                         (unsigned long)diag.tag_final_ok_count,
+                         pct,
+                         (unsigned long)no_resp,
+                         (unsigned long)diag.tag_resp_bad_count,
+                         (unsigned long)diag.tag_final_late_count,
+                         (unsigned)diag.tag_last_anchor_id);
+            } else {
+                uwb_range_t range = {0};
+                if (uwb_poc_get_latest_range(&range) == ESP_OK && range.valid) {
+                    ESP_LOGI(TAG,
+                             "ANCHOR range: tag=%u distance=%.2f m",
+                             (unsigned)range.tag_id,
+                             range.distance_m);
+                } else {
+                    ESP_LOGW(TAG, "ANCHOR range: no fresh range (waiting for a tag)");
+                }
+            }
         }
 
         vTaskDelay(pdMS_TO_TICKS(UWB_POC_DIAG_PRINT_PERIOD_MS));
