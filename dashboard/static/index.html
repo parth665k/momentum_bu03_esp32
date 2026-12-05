@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Momentum UWB Distance</title>
+
 <style>
 :root{--bg:#0f1318;--card:#171d25;--line:#2a323d;--txt:#e7ecf2;--mut:#8b97a6;--ok:#3ddc97;--warn:#ffb703;--bad:#ff5d73}
 *{box-sizing:border-box}
@@ -37,6 +38,16 @@ h3{margin:0 0 6px;font-size:13px;color:var(--mut);font-weight:600}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
 #readout{font-size:13px;min-height:20px;margin-bottom:6px}
 canvas{width:100%;height:400px;display:block}
+#avgPanel{margin-bottom:12px}
+#avgLag{font-weight:400;font-size:12px;margin-left:8px}
+.avgbtns{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 8px}
+.avgbtns button{background:#171d25;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:4px 10px;font:inherit;cursor:pointer}
+.avgbtns button.on{border-color:var(--ok);color:var(--ok)}
+table.avg{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+table.avg th{text-align:left;font-size:12px;color:var(--mut);font-weight:600;padding:4px 8px;border-bottom:1px solid var(--line)}
+table.avg td{padding:6px 8px;border-bottom:1px solid var(--line)}
+table.avg tr.off td{color:var(--mut);opacity:.5}
+table.avg td.few{color:var(--warn)}
 </style>
 </head>
 <body>
@@ -49,6 +60,16 @@ canvas{width:100%;height:400px;display:block}
 <div id="empty">Waiting for the active anchor's real UDP packets...</div>
 <div id="cards"></div>
 <div id="hint">Dashed boxes: anchor position not set yet. Enter where each anchor really is (metres, same origin and axes for all), otherwise the position is wrong.</div>
+
+
+<div class="panel" id="avgPanel">
+  <h3>Average distance<span id="avgLag"></span></h3>
+  <div class="avgbtns" id="avgBtns"></div>
+  <table class="avg">
+    <thead><tr><th>Anchor</th><th>Average</th><th>Spread (std dev)</th><th>Min / Max</th><th>Samples</th></tr></thead>
+    <tbody id="avgBody"></tbody>
+  </table>
+</div>
 
 <div class="grid2">
   <div class="panel">
@@ -422,6 +443,78 @@ function drawChart(list, now) {
   }
 }
 
+/* ---------- average distance over a time window ---------- */
+const AVG_OPTIONS_S = [0.25, 0.5, 1, 2, 5];  // selectable windows, seconds
+const AVG_DEFAULT_S = 0.25;   // robot-safe: at 0.8 m/s the average lags by at most 10 cm
+const AVG_KEY = "uwb.avgWindowS.v1";
+const ROBOT_MAX_MS = 0.8;     // robot top speed, m/s
+const AVG_FEW = 3;            // fewer samples than this are flagged
+
+let avgWindowS = AVG_DEFAULT_S;
+try {
+  const v = parseFloat(localStorage.getItem(AVG_KEY));
+  if (AVG_OPTIONS_S.includes(v)) avgWindowS = v;
+} catch (e) {}
+
+const avgBtnsEl = document.getElementById("avgBtns");
+const avgBodyEl = document.getElementById("avgBody");
+const avgLagEl = document.getElementById("avgLag");
+
+function buildAvgButtons() {
+  avgBtnsEl.replaceChildren();
+  for (const w of AVG_OPTIONS_S) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = w + " s";
+    b.className = w === avgWindowS ? "on" : "";
+    b.addEventListener("click", () => {
+      avgWindowS = w;
+      try { localStorage.setItem(AVG_KEY, String(w)); } catch (e) {}
+      buildAvgButtons();
+    });
+    avgBtnsEl.appendChild(b);
+  }
+}
+buildAvgButtons();
+
+// stats of the readings received in the last W seconds (a.hist is sorted by time)
+function windowStats(a, now, W) {
+  const t0 = now - W;
+  let n = 0, sum = 0, mn = Infinity, mx = -Infinity;
+  for (let i = a.hist.length - 1; i >= 0 && a.hist[i][0] >= t0; i--) {
+    const d = a.hist[i][1];
+    n++; sum += d;
+    if (d < mn) mn = d;
+    if (d > mx) mx = d;
+  }
+  if (!n) return null;
+  const mean = sum / n;
+  let ss = 0;
+  for (let i = a.hist.length - 1; i >= 0 && a.hist[i][0] >= t0; i--) {
+    const e = a.hist[i][1] - mean;
+    ss += e * e;
+  }
+  return {n, mean, sd: n > 1 ? Math.sqrt(ss / (n - 1)) : null, mn, mx};
+}
+
+function renderAvg(list, now) {
+  const lagCm = 0.5 * ROBOT_MAX_MS * avgWindowS * 100;
+  avgLagEl.textContent = `window ${avgWindowS} s: lags a robot at ${ROBOT_MAX_MS} m/s by up to ${lagCm.toFixed(0)} cm`;
+  if (!list.length) {
+    avgBodyEl.innerHTML = '<tr><td colspan="5">No anchors yet.</td></tr>';
+    return;
+  }
+  avgBodyEl.innerHTML = list.map(a => {
+    const off = now - a.t >= LIVE_S;
+    const s = off ? null : windowStats(a, now, avgWindowS);
+    const label = `<span style="color:${color(a.id)}">&#9679;</span> Anchor ${a.id}`;
+    if (!s) return `<tr class="off"><td>${label}</td><td>-</td><td>-</td><td>-</td><td>0</td></tr>`;
+    const sd = s.sd == null ? "-" : "&plusmn;" + (s.sd * 100).toFixed(1) + " cm";
+    return `<tr><td>${label}</td><td><b>${s.mean.toFixed(3)} m</b></td><td>${sd}</td>` +
+           `<td>${s.mn.toFixed(3)} / ${s.mx.toFixed(3)}</td><td class="${s.n < AVG_FEW ? "few" : ""}">${s.n}</td></tr>`;
+  }).join("");
+}
+
 function render() {
   const now = Date.now() / 1000;
   const list = [...anchors.values()].sort((a, b) => a.id - b.id);
@@ -440,6 +533,7 @@ function render() {
     if (a.px.classList.contains("def")) anyDefault = true;
   }
   hintEl.style.display = anyDefault ? "block" : "none";
+  renderAvg(list, now);
   drawMap(list);
   drawChart(list, now);
 }
