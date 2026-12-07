@@ -19,6 +19,17 @@ Track all observed issues here.
 - **GPIO34 is input-only and has no internal pull-up or pull-down.** The IRQ
   line is left unpulled by firmware.
 
+## LLC board (ESP32-S3) notes
+
+- The BU03 is hand-wired to the motor and LED strip connectors, so those
+  encoders and strips are unavailable while it is connected.
+- SPI runs at 4 MHz on the S3 pin set (jumper wires). Raise it only after
+  device ID reads are stable.
+- The antenna delay (16365) was tuned on the dev boards. Recalibrate on this
+  board.
+- Boards with octal PSRAM (R8 modules) cannot use IO35-IO37. The BU03 pins avoid
+  that range.
+
 ## Open risks
 
 - invalid or unstable device ID

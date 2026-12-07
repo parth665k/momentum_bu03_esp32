@@ -24,11 +24,11 @@ IRQ line instead of polling the status register on a timer.
 
 ## Requirements
 
-- ESP-IDF **v5.5.1**, target `esp32`
+- ESP-IDF **v5.5.1**, target `esp32` (dev boards) or `esp32s3` (LLC board)
 - Two ESP32 boards, each wired to a BU03 (see [Wiring](#wiring))
 - A 3.3 V supply that can deliver at least 200 mA peak per module
 
-## Wiring
+## Wiring (ESP32 dev board)
 
 Pins are defined in `components/uwb_poc/include/uwb_poc_config.h`.
 
@@ -47,13 +47,26 @@ Pins are defined in `components/uwb_poc/include/uwb_poc_config.h`.
 See [`docs/pin_mapping.md`](docs/pin_mapping.md) for details. Keep the ceramic
 antenna area free of metal (see section 6.5 of the BU03 specification).
 
+## Wiring (LLC board, ESP32-S3)
+
+The pins are selected automatically when the target is `esp32s3`. The BU03 is
+hand-wired to the motor and LED strip connectors. See the LLC section of
+[`docs/pin_mapping.md`](docs/pin_mapping.md) for the full table and warnings
+(motor connector pins 1 and 6 carry up to 12 V).
+
 ## Build and flash
 
 ```bash
-idf.py set-target esp32
+idf.py set-target esp32      # ESP32 dev board
+# or
+idf.py set-target esp32s3    # LLC board
 idf.py build
 idf.py -p <PORT> flash monitor
 ```
+
+`set-target` regenerates `sdkconfig`, so re-enter the Wi-Fi settings in
+`idf.py menuconfig` (UWB report) on the anchor after switching. Set the flash
+size in menuconfig to match your module if the build complains.
 
 On Windows, open an ESP-IDF PowerShell first, for example `COM5`:
 
