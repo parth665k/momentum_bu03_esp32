@@ -64,7 +64,7 @@ idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-`set-target` regenerates `sdkconfig`, so re-enter the Wi-Fi settings in
+`set-target` regenerates `sdkconfig` (not tracked by git), so re-enter the Wi-Fi settings in
 `idf.py menuconfig` (UWB report) on the anchor after switching. Set the flash
 size in menuconfig to match your module if the build complains.
 
@@ -98,8 +98,8 @@ must use the same PHY settings (the defaults below).
 | Channel | 5 |
 | Data rate | 6.8 Mbps |
 | Preamble length / PAC / code | 64 / 8 / 9 |
-| SPI clock | 8 MHz (2 MHz during init) |
-| TX / RX antenna delay | 16385 each (uncalibrated default) |
+| SPI clock | `UWB_POC_SPI_CLOCK_HZ` (2 MHz during init) |
+| TX / RX antenna delay | 16365 each (tuned on dev boards, recalibrate per board) |
 
 ## How ranging works
 
@@ -128,8 +128,8 @@ slot.
 
 ## Interrupt-driven design
 
-- BU03 pin 22 (DW3000 GPIO8/IRQ) is routed to ESP32 GPIO34 with a rising-edge
-  interrupt.
+- BU03 pin 22 (DW3000 GPIO8/IRQ) is routed to `UWB_POC_PIN_IRQ` (GPIO34 on the
+  dev board, GPIO7 on the LLC board) with a rising-edge interrupt.
 - The DW3000 raises IRQ for TX done, RX good frame, RX timeout and RX error.
 - The ISR only gives a binary semaphore. All SPI access and status clearing
   happen in the ranging task.
@@ -154,7 +154,7 @@ More detail: [`docs/interrupt_driven_ranging.md`](docs/interrupt_driven_ranging.
 2. **IRQ**: the interrupt is installed.
 
    ```text
-   UWB_PORT_IRQ: IRQ interrupt initialized GPIO=34 edge=positive
+   UWB_PORT_IRQ: IRQ interrupt initialized GPIO=<34 or 7> edge=positive
    ```
 
 3. **DS-TWR**: the anchor prints a distance and `range_ok` increases.
@@ -190,7 +190,8 @@ works.
 | Symptom | Likely cause |
 |---|---|
 | Device ID read fails | SPI wiring, RSTN, WAKEUP not grounded, or an unstable 3.3 V supply |
-| `TX done wait timeout`, or repeated 50 ms waits | IRQ wire missing or on the wrong pin (BU03 pin 22 to GPIO34) |
+| `Brownout detector was triggered` | 3.3 V rail dropping (check supply, shorts, BU03 start-up current). Do not disable the detector |
+| `TX done wait timeout`, or repeated 50 ms waits | IRQ wire missing or on the wrong pin (BU03 pin 22 to `UWB_POC_PIN_IRQ`) |
 | `radio stuck #N` | The recovery path ran. Check the supply and the IRQ wire |
 | Tag `rx_to` keeps rising, anchor `rx_ok` stays 0 | Anchor not running, antenna problem, or PHY mismatch between boards |
 | `FINAL late` | The delayed TX missed its slot. Remove logging in that path or raise `UWB_TAG_FINAL_DELAY_US` |

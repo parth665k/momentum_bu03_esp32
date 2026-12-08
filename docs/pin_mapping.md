@@ -73,8 +73,8 @@ Warnings:
   (BU03 specification, section 6.5).
 - The 3.3 V rail comes from the AMS1117. The BU03 adds up to 200 mA peak (spec
   section 6.6). Check the margin and heat.
-- SPI starts at 4 MHz for hand wiring. Raise `UWB_POC_SPI_CLOCK_HZ` to 8 MHz once
-  device ID reads are stable.
+- The SPI clock is `UWB_POC_SPI_CLOCK_HZ`. Lower it if hand wiring makes device
+  ID reads unreliable.
 - Other free pins, if you need to move something: IO36, IO40, IO41, IO42, IO45
   (no consumer on the schematic, but no connector either). IO45 is a strapping
   pin.
