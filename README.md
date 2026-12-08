@@ -14,11 +14,12 @@ IRQ line instead of polling the status register on a timer.
 - Device ID read and DW3000 initialization
 - DS-TWR ranging, **one tag + one anchor**
 - IRQ-driven event handling
+- Wi-Fi UDP reporting from the anchor to a laptop dashboard
 
 ## Not in scope
 
 - AT commands / BU03-Kit UART workflow
-- Multi-anchor localization
+- Multi-anchor ranging in firmware (the dashboard page already handles several anchors)
 - ROS / cloud / robot navigation integration
 - Production antenna-delay calibration
 
@@ -55,6 +56,9 @@ idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
+`sdkconfig` is generated per target and is not tracked by git (it holds your Wi-Fi
+password). Shared settings belong in `sdkconfig.defaults`.
+
 On Windows, open an ESP-IDF PowerShell first, for example `COM5`:
 
 ```powershell
@@ -78,6 +82,39 @@ components/uwb_poc/include/uwb_poc_config.h
 Build and flash once per board, changing the role between builds. Both boards
 must use the same PHY settings (the defaults below).
 
+## Wi-Fi reporting and dashboard
+
+Only the **anchor** joins Wi-Fi. After every range attempt it sends one JSON UDP
+packet to a laptop running the dashboard. The tag has no Wi-Fi.
+
+Set the network in `idf.py menuconfig`, under **UWB report (Wi-Fi to dashboard)**:
+
+| Setting | Notes |
+|---|---|
+| Wi-Fi SSID / password | 2.4 GHz network only |
+| Dashboard server IPv4 address | The laptop's Wi-Fi IPv4 address (`ipconfig` on Windows) |
+| Dashboard server UDP port | Default 4210 |
+
+Run the dashboard on the laptop:
+
+```bash
+cd dashboard
+pip install -r requirements.txt
+python server.py
+```
+
+Open http://localhost:8080. On Windows, allow Python through the firewall for UDP
+4210. Nothing is simulated: an anchor appears when its first packet arrives and
+shows OFFLINE when it stops. See [`dashboard/README.md`](dashboard/README.md).
+
+Packet fields: `anchor`, `tag`, `seq`, `dist` (null when the exchange failed),
+`range_ok`, `range_bad`. Good anchor log lines:
+
+```text
+UWB_REPORT: Wi-Fi started, joining "<ssid>"
+UWB_REPORT: got IP <board ip>, sending to <server ip>:4210
+```
+
 ## Default configuration
 
 | Setting | Value |
@@ -86,7 +123,7 @@ must use the same PHY settings (the defaults below).
 | Data rate | 6.8 Mbps |
 | Preamble length / PAC / code | 64 / 8 / 9 |
 | SPI clock | 8 MHz (2 MHz during init) |
-| TX / RX antenna delay | 16385 each (uncalibrated default) |
+| TX / RX antenna delay | 16365 each (uncalibrated default) |
 
 ## How ranging works
 
@@ -182,6 +219,7 @@ works.
 | Tag `rx_to` keeps rising, anchor `rx_ok` stays 0 | Anchor not running, antenna problem, or PHY mismatch between boards |
 | `FINAL late` | The delayed TX missed its slot. Remove logging in that path or raise `UWB_TAG_FINAL_DELAY_US` |
 | `BAD RESP` / `BAD FINAL` | Sequence number or frame mismatch between the two boards |
+| Dashboard shows nothing but ranging works | No `got IP` line (wrong SSID/password, or 5 GHz only), wrong server IP in menuconfig, or the firewall blocks UDP 4210 |
 | Distance has a constant offset | Antenna delay not calibrated (`UWB_POC_TX_ANT_DLY` / `UWB_POC_RX_ANT_DLY`) |
 
 Track further findings in [`docs/known_issues.md`](docs/known_issues.md).
@@ -209,3 +247,4 @@ Keep raw `dwt_*` usage inside `components/uwb_poc` and `components/uwb_port`.
 - [`docs/bringup_checklist.md`](docs/bringup_checklist.md): bring-up checklist
 - [`docs/ranging_test_plan.md`](docs/ranging_test_plan.md): test plan
 - [`docs/known_issues.md`](docs/known_issues.md): known issues
+- [`dashboard/README.md`](dashboard/README.md): running the dashboard
