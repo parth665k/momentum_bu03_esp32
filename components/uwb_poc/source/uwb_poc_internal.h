@@ -28,4 +28,12 @@ void uwb_poc_diag_inc_rx_ok(void);
 void uwb_poc_diag_inc_rx_timeout(void);
 void uwb_poc_diag_inc_rx_error(void);
 void uwb_poc_diag_update_range(float distance_m, bool valid);
+typedef enum {
+    UWB_TAG_EV_POLL = 0,
+    UWB_TAG_EV_FINAL_OK,
+    UWB_TAG_EV_FINAL_LATE,
+    UWB_TAG_EV_RESP_BAD,
+} uwb_tag_event_t;
+
+void uwb_poc_diag_tag_event(uwb_tag_event_t ev, uint16_t anchor_id);
 esp_err_t uwb_poc_diag_get(uwb_diag_t *diag);

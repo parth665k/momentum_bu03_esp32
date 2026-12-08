@@ -1,0 +1,25 @@
+menu "UWB report (Wi-Fi to dashboard)"
+
+    config UWB_REPORT_WIFI_SSID
+        string "Wi-Fi SSID"
+        default "myssid"
+
+    config UWB_REPORT_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+        help
+            Leave empty for an open network. This is stored in your local
+            sdkconfig, which is not tracked by git.
+
+    config UWB_REPORT_SERVER_IP
+        string "Dashboard server IPv4 address"
+        default "192.168.1.100"
+        help
+            IP address of the laptop running dashboard/server.py.
+
+    config UWB_REPORT_SERVER_PORT
+        int "Dashboard server UDP port"
+        default 4210
+        range 1 65535
+
+endmenu

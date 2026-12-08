@@ -16,6 +16,7 @@ static const char *TAG = "UWB_RANGE";
 
 static SemaphoreHandle_t s_range_mutex;
 static uwb_range_t s_latest_range;
+static volatile uwb_poc_range_cb_t s_range_cb;
 
 static TaskHandle_t s_ranging_task_handle;
 static volatile bool s_ranging_stop_requested;
@@ -131,20 +132,30 @@ static uint64_t uwb_get_rx_timestamp_u64(void)
     return value;
 }
 
-static void uwb_poc_ranging_set_latest(float distance_m, bool valid)
+static void uwb_poc_ranging_set_latest(float distance_m, bool valid, uint16_t tag_id)
 {
+    uwb_range_t snapshot;
+
     uwb_poc_range_lock();
     s_latest_range.anchor_id = UWB_POC_DEFAULT_NODE_ID;
+    s_latest_range.tag_id = tag_id;
     s_latest_range.distance_m = distance_m;
     s_latest_range.timestamp_ms = uwb_port_get_time_ms();
     s_latest_range.valid = valid;
+    snapshot = s_latest_range;
     uwb_poc_range_unlock();
+
     uwb_poc_diag_update_range(distance_m, valid);
+
+    uwb_poc_range_cb_t cb = s_range_cb;
+    if (cb != NULL) {
+        cb(&snapshot);
+    }
 }
 
 static void uwb_poc_ranging_set_invalid(void)
 {
-    uwb_poc_ranging_set_latest(0.0f, false);
+    uwb_poc_ranging_set_latest(0.0f, false, 0);
 }
 
 static void uwb_clear_events(void)
@@ -303,6 +314,7 @@ static void uwb_tag_step(uint8_t *seq)
                    UWB_POC_DEFAULT_NODE_ID,
                    0);
 
+    uwb_poc_diag_tag_event(UWB_TAG_EV_POLL, 0);
     uwb_clear_events();
     dwt_setrxaftertxdelay(UWB_RX_AFTER_TX_DELAY_UUS);
     dwt_setrxtimeout(UWB_RX_TIMEOUT_UUS);
@@ -334,6 +346,7 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, *seq)) {
              resp[4], resp[5], resp[6], resp[7]);
 
     uwb_poc_diag_inc_rx_error();
+    uwb_poc_diag_tag_event(UWB_TAG_EV_RESP_BAD, 0);
     uwb_poc_ranging_set_invalid();
     return;
 }
@@ -361,12 +374,14 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, *seq)) {
         ESP_LOGW(TAG, "FINAL late: target=0x%08lX now=0x%08lX",
                  (unsigned long)final_tx_time,
                  (unsigned long)dwt_readsystimestamphi32());
+        uwb_poc_diag_tag_event(UWB_TAG_EV_FINAL_LATE, anchor_id);
         uwb_poc_ranging_set_invalid();
         (*seq)++;
         vTaskDelay(pdMS_TO_TICKS(20));
         return;
     }
 
+    uwb_poc_diag_tag_event(UWB_TAG_EV_FINAL_OK, anchor_id);
     (*seq)++;
     vTaskDelay(pdMS_TO_TICKS(20));
 }
@@ -475,7 +490,7 @@ static void uwb_anchor_step(void)
              tag_id,
              UWB_POC_DEFAULT_NODE_ID,
              distance_m);
-    uwb_poc_ranging_set_latest(distance_m, true);
+    uwb_poc_ranging_set_latest(distance_m, true, tag_id);
 }
 
 static void uwb_poc_ranging_task(void *arg)
@@ -520,12 +535,14 @@ esp_err_t uwb_poc_ranging_start(uwb_role_t role)
     s_ranging_role = role;
     s_ranging_stop_requested = false;
 
-    BaseType_t created = xTaskCreate(uwb_poc_ranging_task,
-                                     "uwb_range",
-                                     UWB_POC_RANGING_TASK_STACK_BYTES,
-                                     NULL,
-                                     UWB_POC_RANGING_TASK_PRIORITY,
-                                     &s_ranging_task_handle);
+    /* Core 1: Wi-Fi runs on core 0, keep it away from the UWB timing. */
+    BaseType_t created = xTaskCreatePinnedToCore(uwb_poc_ranging_task,
+                                                "uwb_range",
+                                                UWB_POC_RANGING_TASK_STACK_BYTES,
+                                                NULL,
+                                                UWB_POC_RANGING_TASK_PRIORITY,
+                                                &s_ranging_task_handle,
+                                                1);
     if (created != pdPASS) {
         s_ranging_task_handle = NULL;
         return ESP_ERR_NO_MEM;
@@ -579,4 +596,10 @@ esp_err_t uwb_poc_ranging_get_latest(uwb_range_t *range)
 esp_err_t uwb_poc_get_latest_range(uwb_range_t *range)
 {
     return uwb_poc_ranging_get_latest(range);
+}
+
+esp_err_t uwb_poc_set_range_callback(uwb_poc_range_cb_t cb)
+{
+    s_range_cb = cb;
+    return ESP_OK;
 }
