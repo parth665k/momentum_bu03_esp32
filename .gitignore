@@ -14,3 +14,7 @@ Thumbs.db
 # Python cache
 __pycache__/
 *.pyc
+
+# ESP-IDF generated config (per target, holds Wi-Fi password)
+sdkconfig
+sdkconfig.old
