@@ -40,6 +40,9 @@ if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
         return;
     }
 
+    ESP_LOGI(TAG, "app_main running on core %d", (int)xPortGetCoreID());
+
+    uint32_t tick = 0;
     while (1) {
         uwb_diag_t diag = {0};
 
@@ -99,6 +102,10 @@ if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
             ESP_LOGI(TAG, "Delay: own=%u peer=%u target=%.3f avg=%.3f state=%u",
                      (unsigned)cal.own_dly, (unsigned)cal.peer_dly,
                      (double)cal.target_m, (double)cal.avg_m, (unsigned)cal.state);
+        }
+
+        if (++tick % (UWB_POC_PERF_PERIOD_MS / UWB_POC_DIAG_PRINT_PERIOD_MS) == 0U) {
+            uwb_poc_perf_report();
         }
 
         vTaskDelay(pdMS_TO_TICKS(UWB_POC_DIAG_PRINT_PERIOD_MS));

@@ -15,10 +15,12 @@ static const char *TAG = "UWB_PORT_IRQ";
  */
 static SemaphoreHandle_t s_irq_semaphore;
 static bool s_irq_initialized;
+static volatile int s_isr_core = -1;
 
 static void uwb_port_irq_gpio_isr(void *arg)
 {
     (void)arg;
+    s_isr_core = (int)xPortGetCoreID();
 
     BaseType_t higher_priority_task_woken = pdFALSE;
     if (s_irq_semaphore != NULL) {
@@ -88,6 +90,11 @@ esp_err_t uwb_port_irq_init(void)
     s_irq_initialized = true;
     ESP_LOGI(TAG, "IRQ interrupt initialized GPIO=%d edge=positive", UWB_POC_PIN_IRQ);
     return ESP_OK;
+}
+
+int uwb_port_irq_core(void)
+{
+    return s_isr_core;
 }
 
 bool uwb_port_irq_is_asserted(void)

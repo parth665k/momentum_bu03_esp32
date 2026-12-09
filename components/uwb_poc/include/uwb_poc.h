@@ -30,6 +30,12 @@ esp_err_t uwb_poc_cal_set_target(float true_m);
 esp_err_t uwb_poc_cal_stop(void);
 esp_err_t uwb_poc_get_cal(uwb_cal_t *cal);
 
+/*
+ * Print per-task CPU %, core placement and per-core busy %, measured since the
+ * previous call. Call from a non-time-critical task (main task is fine).
+ */
+void uwb_poc_perf_report(void);
+
 #ifdef __cplusplus
 }
 #endif

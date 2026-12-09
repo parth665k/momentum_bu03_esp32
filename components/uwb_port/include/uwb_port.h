@@ -17,6 +17,7 @@ esp_err_t uwb_port_irq_init(void);
 void uwb_port_reset(void);
 bool uwb_port_irq_is_asserted(void);
 bool uwb_port_irq_wait(uint32_t timeout_ms);
+int uwb_port_irq_core(void); /* core the IRQ ISR last ran on, -1 if never */
 void uwb_port_sleep_ms(uint32_t delay_ms);
 uint32_t uwb_port_get_time_ms(void);
 

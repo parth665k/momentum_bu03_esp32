@@ -5,6 +5,7 @@ idf_component_register(
         "source/uwb_poc_ranging.c"
         "source/uwb_poc_diag.c"
         "source/uwb_poc_cal.c"
+        "source/uwb_poc_perf.c"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS
