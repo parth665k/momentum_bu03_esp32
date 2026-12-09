@@ -94,6 +94,13 @@ if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
             }
         }
 
+        uwb_cal_t cal = {0};
+        if (uwb_poc_get_cal(&cal) == ESP_OK) {
+            ESP_LOGI(TAG, "Delay: own=%u peer=%u target=%.3f avg=%.3f state=%u",
+                     (unsigned)cal.own_dly, (unsigned)cal.peer_dly,
+                     (double)cal.target_m, (double)cal.avg_m, (unsigned)cal.state);
+        }
+
         vTaskDelay(pdMS_TO_TICKS(UWB_POC_DIAG_PRINT_PERIOD_MS));
     }
 }

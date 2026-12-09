@@ -37,3 +37,12 @@ typedef enum {
 
 void uwb_poc_diag_tag_event(uwb_tag_event_t ev, uint16_t anchor_id);
 esp_err_t uwb_poc_diag_get(uwb_diag_t *diag);
+
+/* Antenna-delay calibration (uwb_poc_cal.c). */
+#define UWB_CAL_FLAG_APPLY 0x01U /* RESP carries a delay the tag must use */
+#define UWB_CAL_FLAG_SAVE 0x02U  /* delay is final, tag may store it in flash */
+
+uint16_t uwb_poc_cal_delay(void); /* current own delay, loads flash on first call */
+void uwb_poc_cal_tag_on_resp(uint16_t cmd_dly, uint8_t flags);
+void uwb_poc_cal_resp_fields(uint16_t *cmd_dly, uint8_t *flags);
+void uwb_poc_cal_anchor_update(bool valid, float dist_m, uint16_t tag_dly);

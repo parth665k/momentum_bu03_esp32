@@ -109,8 +109,9 @@ esp_err_t uwb_poc_apply_default_config(void)
         return ESP_FAIL;
     }
 
-    dwt_setrxantennadelay(UWB_POC_RX_ANT_DLY);
-    dwt_settxantennadelay(UWB_POC_TX_ANT_DLY);
+    const uint16_t ant_dly = uwb_poc_cal_delay(); /* saved/tuned value, else the default */
+    dwt_setrxantennadelay(ant_dly);
+    dwt_settxantennadelay(ant_dly);
     dwt_configuretxrf(&(dwt_txconfig_t) {
         .PGdly = 0x34,
         .power = 0xFFFFFFFFUL,

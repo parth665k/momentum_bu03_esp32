@@ -3,17 +3,20 @@ menu "UWB report (Wi-Fi to dashboard)"
     config UWB_REPORT_WIFI_SSID
         string "Wi-Fi SSID"
         default "myssid"
+        help
+            Your own default can be set in sdkconfig.defaults.local (ignored by
+            git), see sdkconfig.defaults.local.example.
 
     config UWB_REPORT_WIFI_PASSWORD
         string "Wi-Fi password"
         default ""
         help
-            Leave empty for an open network. This is stored in your local
-            sdkconfig, which is not tracked by git.
+            Leave empty for an open network. Set your own default in
+            sdkconfig.defaults.local (ignored by git).
 
     config UWB_REPORT_SERVER_IP
         string "Dashboard server IPv4 address"
-        default "192.168.1.100"
+        default "192.168.1.16"
         help
             IP address of the laptop running dashboard/server.py.
 
@@ -21,5 +24,13 @@ menu "UWB report (Wi-Fi to dashboard)"
         int "Dashboard server UDP port"
         default 4210
         range 1 65535
+
+    config UWB_REPORT_CMD_PORT
+        int "UDP port the anchor listens on for dashboard commands"
+        default 4211
+        range 1 65535
+        help
+            The dashboard sends the true distance here to start delay tuning.
+            Must match --cmd-port of dashboard/server.py.
 
 endmenu

@@ -48,6 +48,16 @@ table.avg th{text-align:left;font-size:12px;color:var(--mut);font-weight:600;pad
 table.avg td{padding:6px 8px;border-bottom:1px solid var(--line)}
 table.avg tr.off td{color:var(--mut);opacity:.5}
 table.avg td.few{color:var(--warn)}
+#calPanel{margin-bottom:12px}
+#calPanel .note{font-size:12px;color:var(--mut);margin:0 0 8px}
+table.cal{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+table.cal th{text-align:left;font-size:12px;color:var(--mut);font-weight:600;padding:4px 8px;border-bottom:1px solid var(--line)}
+table.cal td{padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+table.cal input{width:90px;background:#0f1318;border:1px solid var(--line);color:var(--txt);border-radius:6px;padding:3px 6px;font:inherit}
+table.cal button{background:#171d25;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:3px 10px;font:inherit;cursor:pointer}
+table.cal tr.off td.ro{color:var(--mut);opacity:.5}
+table.cal .good{color:var(--ok)}table.cal .warn{color:var(--warn)}table.cal .bad{color:var(--bad)}
+.calwrap{overflow-x:auto}
 </style>
 </head>
 <body>
@@ -69,6 +79,17 @@ table.avg td.few{color:var(--warn)}
     <thead><tr><th>Anchor</th><th>Average</th><th>Spread (std dev)</th><th>Min / Max</th><th>Samples</th></tr></thead>
     <tbody id="avgBody"></tbody>
   </table>
+</div>
+
+<div class="panel" id="calPanel">
+  <h3>Antenna delay calibration</h3>
+  <p class="note">Put the tag at a distance you measured yourself, type it in and press Set. The anchor then adjusts its own delay and the tag's in real time until its measured average matches. The delay values below are read-only; they are what the nodes are using right now.</p>
+  <div class="calwrap">
+  <table class="cal">
+    <thead><tr><th>Anchor</th><th>True distance (m)</th><th>Anchor holds</th><th>Measured avg</th><th>Error</th><th>Anchor delay</th><th>Tag delay</th><th>Difference</th><th>Status</th></tr></thead>
+    <tbody id="calBody"><tr><td colspan="9">No anchors yet.</td></tr></tbody>
+  </table>
+  </div>
 </div>
 
 <div class="grid2">
@@ -109,6 +130,11 @@ const conn = document.getElementById("conn");
 const mapCv = document.getElementById("map");
 const histCv = document.getElementById("cv");
 const trail = [];
+const calBodyEl = document.getElementById("calBody");
+let wsRef = null;
+function sendWs(obj) {
+  if (wsRef && wsRef.readyState === 1) wsRef.send(JSON.stringify(obj));
+}
 
 let savedPos = {};
 try { savedPos = JSON.parse(localStorage.getItem(LS_KEY) || "{}"); } catch (e) { savedPos = {}; }
@@ -184,10 +210,63 @@ function get(id) {
   a.py.addEventListener("input", onEdit);
   anchors.set(id, a);
   [...anchors.values()].sort((p, q) => p.id - q.id).forEach(x => cardsEl.appendChild(x.el));
+  buildCalRow(a);
   return a;
 }
 
+/* ---------- delay calibration rows (built once per anchor so typing is never interrupted) ---------- */
+const CAL_STATUS = ["Idle", "Tuning...", "Locked", "Delay limit reached"];
+function buildCalRow(a) {
+  if (calBodyEl.querySelector("td[colspan]")) calBodyEl.replaceChildren();
+  const tr = document.createElement("tr");
+  tr.innerHTML =
+    `<td class="ro"><span style="color:${color(a.id)}">&#9679;</span> Anchor ${a.id}</td>
+     <td><input type="number" step="0.001" min="0" class="ct" placeholder="metres"> <button type="button" class="cs">Set</button> <button type="button" class="cx">Stop</button></td>
+     <td class="ro ctgt">-</td><td class="ro cavg">-</td><td class="ro cerr">-</td>
+     <td class="ro cda">-</td><td class="ro cdt">-</td><td class="ro cdd">-</td><td class="ro cst">-</td>`;
+  a.cal = {
+    tr,
+    input: tr.querySelector(".ct"),
+    tgt: tr.querySelector(".ctgt"), avg: tr.querySelector(".cavg"), err: tr.querySelector(".cerr"),
+    da: tr.querySelector(".cda"), dt: tr.querySelector(".cdt"), dd: tr.querySelector(".cdd"),
+    st: tr.querySelector(".cst"),
+  };
+  tr.querySelector(".cs").addEventListener("click", () => {
+    const v = parseFloat(a.cal.input.value);
+    if (isFinite(v) && v > 0 && v < 200) sendWs({type: "cal_target", anchor: a.id, dist: v});
+  });
+  a.cal.input.addEventListener("keydown", e => { if (e.key === "Enter") tr.querySelector(".cs").click(); });
+  tr.querySelector(".cx").addEventListener("click", () => sendWs({type: "cal_stop", anchor: a.id}));
+  calBodyEl.appendChild(tr);
+  [...anchors.values()].sort((p, q) => p.id - q.id).forEach(x => { if (x.cal) calBodyEl.appendChild(x.cal.tr); });
+}
+
+function renderCal(list, now) {
+  for (const a of list) {
+    const c = a.cal, off = now - a.t >= LIVE_S;
+    c.tr.classList.toggle("off", off);
+    const has = a.dlyA != null;
+    c.tgt.textContent = a.target != null ? a.target.toFixed(3) + " m" : "-";
+    c.avg.textContent = a.calAvg != null ? a.calAvg.toFixed(3) + " m" : "-";
+    if (a.calAvg != null && a.target != null) {
+      const mm = (a.calAvg - a.target) * 1000;
+      c.err.textContent = (mm > 0 ? "+" : "") + mm.toFixed(1) + " mm";
+      c.err.className = "ro cerr " + (Math.abs(mm) <= 8 ? "good" : Math.abs(mm) <= 30 ? "warn" : "bad");
+    } else { c.err.textContent = "-"; c.err.className = "ro cerr"; }
+    c.da.textContent = has ? String(a.dlyA) : "-";
+    c.dt.textContent = has && a.dlyT ? String(a.dlyT) : "-";
+    c.dd.textContent = has && a.dlyT ? String(a.dlyA - a.dlyT) : "-";
+    c.st.textContent = !has ? "-" : (CAL_STATUS[a.cal_state] ?? "-");
+    c.st.className = "ro cst " + (a.cal_state === 2 ? "good" : a.cal_state === 3 ? "bad" : "");
+  }
+}
+
 function apply(a, m) {
+  a.dlyA = m.dly_a ?? null;
+  a.dlyT = m.dly_t ?? null;
+  a.cal_state = m.cal ?? 0;
+  a.target = m.target ?? null;
+  a.calAvg = m.cal_avg ?? null;
   a.dist = m.dist;
   a.lost = m.lost || 0;
   a.ok = m.range_ok ?? 0;
@@ -198,6 +277,7 @@ function apply(a, m) {
 function connect() {
   const proto = location.protocol === "https:" ? "wss://" : "ws://";
   const ws = new WebSocket(proto + location.host + "/ws");
+  wsRef = ws;
   ws.onopen = () => { conn.textContent = "connected"; conn.className = "pill on"; };
   ws.onclose = () => {
     conn.textContent = "reconnecting...";
@@ -534,6 +614,7 @@ function render() {
   }
   hintEl.style.display = anyDefault ? "block" : "none";
   renderAvg(list, now);
+  renderCal(list, now);
   drawMap(list);
   drawChart(list, now);
 }

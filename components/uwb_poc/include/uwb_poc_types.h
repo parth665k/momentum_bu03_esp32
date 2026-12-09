@@ -54,3 +54,12 @@ typedef struct {
     uint32_t tag_resp_bad_count;   /* a frame arrived but it was not our Resp */
     uint16_t tag_last_anchor_id;   /* anchor that answered most recently */
 } uwb_diag_t;
+
+/* Live antenna-delay calibration status (see uwb_poc_cal.c). */
+typedef struct {
+    uint16_t own_dly;   /* this node's antenna delay right now */
+    uint16_t peer_dly;  /* anchor: delay last reported by the tag, 0 = unknown */
+    float target_m;     /* true distance given by the dashboard, 0 = none */
+    float avg_m;        /* mean of the last finished batch, < 0 = none yet */
+    uint8_t state;      /* 0 idle, 1 tuning, 2 locked, 3 delay limit reached */
+} uwb_cal_t;

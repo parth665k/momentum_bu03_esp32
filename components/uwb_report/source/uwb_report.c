@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "esp_event.h"
@@ -24,6 +25,8 @@ static const char *TAG = "UWB_REPORT";
 #define REPORT_TASK_STACK_BYTES 4096
 #define REPORT_TASK_PRIORITY 3 /* below the ranging task (5) */
 #define REPORT_TASK_CORE 0     /* Wi-Fi lives on core 0, ranging is pinned to core 1 */
+#define CMD_TASK_STACK_BYTES 4096
+#define CMD_TASK_PRIORITY 2
 
 typedef struct {
     uint32_t seq;
@@ -64,7 +67,7 @@ static void report_task(void *arg)
 
     int sock = -1;
     uint32_t last_err_ms = 0;
-    char buf[160];
+    char buf[288];
 
     for (;;) {
         report_item_t item;
@@ -95,15 +98,37 @@ static void report_task(void *arg)
             snprintf(dist, sizeof(dist), "null");
         }
 
+        uwb_cal_t cal = {0};
+        (void)uwb_poc_get_cal(&cal);
+        char target[16];
+        char cal_avg[16];
+        if (cal.target_m > 0.0f) {
+            snprintf(target, sizeof(target), "%.3f", (double)cal.target_m);
+        } else {
+            snprintf(target, sizeof(target), "null");
+        }
+        if (cal.avg_m >= 0.0f) {
+            snprintf(cal_avg, sizeof(cal_avg), "%.3f", (double)cal.avg_m);
+        } else {
+            snprintf(cal_avg, sizeof(cal_avg), "null");
+        }
+
         int len = snprintf(buf, sizeof(buf),
                            "{\"anchor\":%u,\"tag\":%u,\"seq\":%lu,\"dist\":%s,"
-                           "\"range_ok\":%lu,\"range_bad\":%lu}",
+                           "\"range_ok\":%lu,\"range_bad\":%lu,"
+                           "\"dly_a\":%u,\"dly_t\":%u,\"cal\":%u,"
+                           "\"target\":%s,\"cal_avg\":%s}",
                            (unsigned)item.anchor_id,
                            (unsigned)item.tag_id,
                            (unsigned long)item.seq,
                            dist,
                            (unsigned long)diag.range_ok_count,
-                           (unsigned long)diag.range_invalid_count);
+                           (unsigned long)diag.range_invalid_count,
+                           (unsigned)cal.own_dly,
+                           (unsigned)cal.peer_dly,
+                           (unsigned)cal.state,
+                           target,
+                           cal_avg);
         if (len <= 0 || len >= (int)sizeof(buf)) {
             continue;
         }
@@ -117,6 +142,77 @@ static void report_task(void *arg)
                 last_err_ms = now_ms;
             }
         }
+    }
+}
+
+/*
+ * Commands from the dashboard (UDP, JSON), accepted only from the server IP:
+ *   {"cmd":"target","dist":1.500}   true distance in metres, start tuning
+ *   {"cmd":"stop"}                  stop tuning, keep current delays
+ */
+static void handle_cmd(const char *msg)
+{
+    if (strstr(msg, "\"target\"") != NULL) {
+        const char *p = strstr(msg, "\"dist\"");
+        p = (p != NULL) ? strchr(p, ':') : NULL;
+        if (p != NULL) {
+            const float v = strtof(p + 1, NULL);
+            if (uwb_poc_cal_set_target(v) != ESP_OK) {
+                ESP_LOGW(TAG, "ignored true distance %.3f", (double)v);
+            }
+        }
+    } else if (strstr(msg, "\"stop\"") != NULL) {
+        (void)uwb_poc_cal_stop();
+    }
+}
+
+static void cmd_task(void *arg)
+{
+    (void)arg;
+
+    int sock = -1;
+    for (;;) {
+        if (sock < 0) {
+            sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            struct sockaddr_in local = {0};
+            local.sin_family = AF_INET;
+            local.sin_addr.s_addr = htonl(INADDR_ANY);
+            local.sin_port = htons(CONFIG_UWB_REPORT_CMD_PORT);
+            if (sock < 0 || bind(sock, (struct sockaddr *)&local, sizeof(local)) != 0) {
+                ESP_LOGW(TAG, "command socket not ready errno=%d, retrying", errno);
+                if (sock >= 0) {
+                    close(sock);
+                    sock = -1;
+                }
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                continue;
+            }
+            ESP_LOGI(TAG, "listening for dashboard commands on UDP %d",
+                     CONFIG_UWB_REPORT_CMD_PORT);
+        }
+
+        char msg[96];
+        struct sockaddr_in from = {0};
+        socklen_t from_len = sizeof(from);
+        int n = recvfrom(sock, msg, sizeof(msg) - 1, 0,
+                         (struct sockaddr *)&from, &from_len);
+        if (n <= 0) {
+            ESP_LOGW(TAG, "command recv failed errno=%d", errno);
+            vTaskDelay(pdMS_TO_TICKS(100));
+            continue;
+        }
+        msg[n] = '\0';
+        char from_ip[16];
+        char want_ip[16];
+        inet_ntoa_r(from.sin_addr, from_ip, sizeof(from_ip));
+        inet_ntoa_r(s_dest.sin_addr, want_ip, sizeof(want_ip));
+        ESP_LOGI(TAG, "command from %s: %s", from_ip, msg);
+        if (from.sin_addr.s_addr != s_dest.sin_addr.s_addr) {
+            ESP_LOGW(TAG, "command ignored: sender %s is not the dashboard server %s",
+                     from_ip, want_ip);
+            continue;
+        }
+        handle_cmd(msg);
     }
 }
 
@@ -243,6 +339,11 @@ esp_err_t uwb_report_start(void)
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Wi-Fi start failed: %s", esp_err_to_name(ret));
         return ret;
+    }
+
+    if (xTaskCreatePinnedToCore(cmd_task, "uwb_cmd", CMD_TASK_STACK_BYTES, NULL,
+                                CMD_TASK_PRIORITY, NULL, REPORT_TASK_CORE) != pdPASS) {
+        ESP_LOGW(TAG, "command task not started, dashboard cannot set the true distance");
     }
 
     return uwb_poc_set_range_callback(on_range);

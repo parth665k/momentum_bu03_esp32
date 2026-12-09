@@ -4,6 +4,7 @@ idf_component_register(
         "source/uwb_poc_config.c"
         "source/uwb_poc_ranging.c"
         "source/uwb_poc_diag.c"
+        "source/uwb_poc_cal.c"
     INCLUDE_DIRS
         "include"
     PRIV_INCLUDE_DIRS
@@ -13,6 +14,7 @@ idf_component_register(
         esp_timer
         freertos
         log
+        nvs_flash
         uwb_port
         dw3000_driver
 )
