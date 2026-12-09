@@ -24,6 +24,7 @@ IRQ line instead of polling the status register on a timer.
 - IRQ-driven event handling
 - Wi-Fi UDP reporting from the anchor to a laptop dashboard (the tag has no Wi-Fi)
 - Live antenna-delay calibration started from the dashboard
+- Per-task CPU usage and core placement report on the serial console
 
 ## Not in scope
 
@@ -126,7 +127,7 @@ components/uwb_poc/include/uwb_poc_config.h
 #define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG      // or UWB_ROLE_ANCHOR
 ```
 
-Build and flash once per board, changing the role between builds. Both boards
+The default in this branch is `UWB_ROLE_TAG`. Build and flash once per board, changing the role between builds. Both boards
 must use the same PHY settings (the defaults below). Only the **anchor** joins
 Wi-Fi.
 
@@ -293,6 +294,52 @@ line, `Delay: own=.. peer=.. target=.. avg=.. state=..` (state 0 idle, 1 tuning,
 only means no distance has been computed. Only the **anchor** produces
 distances, so the tag keeps printing it even when ranging works.
 
+## CPU usage monitor
+
+Every `UWB_POC_PERF_PERIOD_MS` (5 s) the main task calls `uwb_poc_perf_report()`
+and prints how busy each core is and how much of one core each task used since
+the previous report. It runs on the report/diag side (core 0) and nothing in it
+touches the ranging path.
+
+```text
+UWB_PERF: ---- window 5000 ms | caller core 0 | UWB IRQ ISR core <0|1> ----
+UWB_PERF: core0 busy x.x%   core1 busy x.x%   stats read last .. us, max .. us
+UWB_PERF: task             core prio   cpu%  stack_min_free
+```
+
+| Field | Meaning |
+|---|---|
+| `caller core` | Core the main task runs on |
+| `UWB IRQ ISR core` | Core the DW3000 IRQ handler last ran on (-1 if it never fired) |
+| `core0 busy` / `core1 busy` | 100% minus that core's idle task share |
+| `cpu%` | Share of **one core's** time the task used in the window |
+| `core` | Core the task is pinned to, or `any` if unpinned |
+| `stack_min_free` | Lowest free stack seen so far (refreshed every 60 s, 0 = not measured yet) |
+
+Tasks are sorted with the highest `cpu%` first. Time spent in an ISR is charged
+to the task that was interrupted, so IRQ load that lands on the idle task shows
+up as idle.
+
+Needs these options, already set in `sdkconfig.defaults` (delete `sdkconfig`
+and run `idf.py set-target ...` again if your existing `sdkconfig` predates them):
+
+```text
+CONFIG_FREERTOS_USE_TRACE_FACILITY=y
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+```
+
+Without them the firmware logs one warning and the report is skipped.
+
+Why it is built this way: `uxTaskGetSystemState()` scans every task stack inside
+a kernel critical section, which blocks interrupts on both cores. It is called
+only when the number of tasks changes. Each window then reads one run-time
+counter per cached task, and stack high-water marks are read separately and
+rarely. Limits: up to 40 tasks (`PERF_MAX_TASKS`), and a task deleted and
+another created inside one window is not noticed.
+
+Code: `components/uwb_poc/source/uwb_poc_perf.c`. The report can be turned off by
+removing the `uwb_poc_perf_report()` call in `main/app_main.c`.
+
 ## Troubleshooting
 
 | Symptom | Likely cause |
@@ -307,6 +354,7 @@ distances, so the tag keeps printing it even when ranging works.
 | `BAD RESP` / `BAD FINAL` | Sequence number or frame mismatch between the two boards |
 | Dashboard shows nothing but ranging works | No `got IP` line (wrong SSID/password, or 5 GHz only), wrong server IP in menuconfig, or the firewall blocks UDP 4210 |
 | Dashboard receives data but Set (calibration) does nothing | See below |
+| `UWB_PERF: run-time stats off` | `sdkconfig` lacks the two FreeRTOS options above. Regenerate it |
 | Distance has a constant offset | Antenna delay not calibrated: use the dashboard's Delay calibration |
 
 **Commands from the dashboard do not reach the anchor.** The anchor logs every
