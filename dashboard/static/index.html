@@ -58,12 +58,23 @@ table.cal button{background:#171d25;color:var(--txt);border:1px solid var(--line
 table.cal tr.off td.ro{color:var(--mut);opacity:.5}
 table.cal .good{color:var(--ok)}table.cal .warn{color:var(--warn)}table.cal .bad{color:var(--bad)}
 .calwrap{overflow-x:auto}
+.hdr-right{display:flex;align-items:center;gap:10px}
+.hbtn{background:#171d25;color:var(--txt);border:1px solid var(--line);border-radius:8px;padding:5px 12px;font:inherit;cursor:pointer}
+.hbtn:hover{border-color:var(--warn);color:var(--warn)}
+dialog#calDialog{background:var(--card);color:var(--txt);border:1px solid var(--line);border-radius:12px;padding:0;width:min(1100px,94vw);max-height:90vh;overflow:auto}
+dialog#calDialog::backdrop{background:rgba(0,0,0,.65)}
+#calDialog #calPanel{margin:0;padding:16px}
+.dlghead{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
+.dlghead h3{margin:0}
 </style>
 </head>
 <body>
 <header>
   <h1>UWB distance</h1>
-  <span id="conn" class="pill">connecting...</span>
+  <div class="hdr-right">
+    <button type="button" id="calOpen" class="hbtn">Delay calibration</button>
+    <span id="conn" class="pill">connecting...</span>
+  </div>
 </header>
 
 <div class="anchor-controls" id="anchorControls"></div>
@@ -81,8 +92,8 @@ table.cal .good{color:var(--ok)}table.cal .warn{color:var(--warn)}table.cal .bad
   </table>
 </div>
 
-<div class="panel" id="calPanel">
-  <h3>Antenna delay calibration</h3>
+<dialog id="calDialog"><div class="dlgin" id="calPanel">
+  <div class="dlghead"><h3>Antenna delay calibration</h3><button type="button" id="calClose" class="hbtn">Close</button></div>
   <p class="note">Put the tag at a distance you measured yourself, type it in and press Set. The anchor then adjusts its own delay and the tag's in real time until its measured average matches. The delay values below are read-only; they are what the nodes are using right now.</p>
   <div class="calwrap">
   <table class="cal">
@@ -90,7 +101,7 @@ table.cal .good{color:var(--ok)}table.cal .warn{color:var(--warn)}table.cal .bad
     <tbody id="calBody"><tr><td colspan="9">No anchors yet.</td></tr></tbody>
   </table>
   </div>
-</div>
+</div></dialog>
 
 <div class="grid2">
   <div class="panel">
@@ -618,6 +629,11 @@ function render() {
   drawMap(list);
   drawChart(list, now);
 }
+
+const calDialog = document.getElementById("calDialog");
+document.getElementById("calOpen").addEventListener("click", () => calDialog.showModal());
+document.getElementById("calClose").addEventListener("click", () => calDialog.close());
+calDialog.addEventListener("click", e => { if (e.target === calDialog) calDialog.close(); });
 
 renderAnchorControls();
 setInterval(render, 100);
