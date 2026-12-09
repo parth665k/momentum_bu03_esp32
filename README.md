@@ -1,32 +1,43 @@
 # Momentum BU03 ESP32 POC
 
-Proof-of-concept firmware that brings up the Ai-Thinker **BU03** UWB module
-(Qorvo **DW3000**) from an **ESP32** over SPI and measures distance between two
-boards using **double-sided two-way ranging (DS-TWR)**.
+Firmware and dashboard for measuring distance with the Ai-Thinker **BU03** UWB
+module (Qorvo **DW3000**) on an **ESP32** over SPI, using **double-sided
+two-way ranging (DS-TWR)**. The anchor reports every range over Wi-Fi to a
+laptop dashboard, and the dashboard can calibrate the antenna delay live.
+
+Two boards are supported: a plain ESP32 dev board and the LLC board (ESP32-S3).
+
+```text
+  tag --UWB--> anchor --Wi-Fi UDP 4210 (JSON)--> dashboard/server.py --WebSocket--> browser
+                  ^                                       |
+                  +------ Wi-Fi UDP 4211 (commands) ------+
+```
 
 The ranging task is **interrupt-driven**: it sleeps until the DW3000 raises its
 IRQ line instead of polling the status register on a timer.
 
 ## Scope
 
-- ESP32 host MCU, BU03 over SPI
+- ESP32 / ESP32-S3 host MCU, BU03 over SPI
 - DW3000 driver integration (Qorvo driver, vendored)
-- Device ID read and DW3000 initialization
 - DS-TWR ranging, **one tag + one anchor**
 - IRQ-driven event handling
+- Wi-Fi UDP reporting from the anchor to a laptop dashboard (the tag has no Wi-Fi)
+- Live antenna-delay calibration started from the dashboard
 
 ## Not in scope
 
 - AT commands / BU03-Kit UART workflow
-- Multi-anchor localization
+- Multi-anchor ranging in firmware (the dashboard page already handles several anchors)
 - ROS / cloud / robot navigation integration
-- Production antenna-delay calibration
+- A production calibration process (calibration is done per board, by hand, from the dashboard)
 
 ## Requirements
 
 - ESP-IDF **v5.5.1**, target `esp32` (dev boards) or `esp32s3` (LLC board)
-- Two ESP32 boards, each wired to a BU03 (see [Wiring](#wiring))
+- Two boards, each wired to a BU03 (see [Wiring](#wiring-esp32-dev-board))
 - A 3.3 V supply that can deliver at least 200 mA peak per module
+- For the dashboard: Python 3 on a laptop on the same 2.4 GHz Wi-Fi network as the anchor
 
 ## Wiring (ESP32 dev board)
 
@@ -64,17 +75,44 @@ idf.py build
 idf.py -p <PORT> flash monitor
 ```
 
-`set-target` regenerates `sdkconfig` (not tracked by git), so re-enter the Wi-Fi settings in
-`idf.py menuconfig` (UWB report) on the anchor after switching. Set the flash
-size in menuconfig to match your module if the build complains.
-
-On Windows, open an ESP-IDF PowerShell first, for example `COM5`:
+On Windows, open an **ESP-IDF PowerShell** first (a normal PowerShell does not
+have `idf.py`), then for example:
 
 ```powershell
 idf.py -p COM5 flash monitor
 ```
 
-Exit the monitor with `Ctrl+]`.
+Exit the monitor with `Ctrl+]`. Set the flash size in menuconfig to match your
+module if the build complains.
+
+### Wi-Fi settings and secrets
+
+`sdkconfig` is generated per target and is **not tracked by git**. Keep your own
+Wi-Fi details in a git-ignored file so they survive `idf.py set-target`:
+
+1. Copy `sdkconfig.defaults.local.example` to `sdkconfig.defaults.local`.
+2. Fill in your network:
+
+   ```text
+   CONFIG_UWB_REPORT_WIFI_SSID="your-network-name"
+   CONFIG_UWB_REPORT_WIFI_PASSWORD="your-password"
+   ```
+
+3. Run `idf.py set-target ...` and build. The file is applied automatically
+   whenever `sdkconfig` is generated (see `CMakeLists.txt`).
+
+Shared settings belong in `sdkconfig.defaults`. Never commit
+`sdkconfig.defaults.local` or `sdkconfig`.
+
+The remaining settings are under **UWB report (Wi-Fi to dashboard)** in
+`idf.py menuconfig`:
+
+| Setting | Default | Notes |
+|---|---|---|
+| Wi-Fi SSID / password | `myssid` / empty | 2.4 GHz network only |
+| Dashboard server IPv4 address | `192.168.1.16` | The laptop's Wi-Fi IPv4 address (`ipconfig` on Windows). Change it to yours |
+| Dashboard server UDP port | 4210 | Anchor sends reports here |
+| UDP port the anchor listens on for dashboard commands | 4211 | Must match `--cmd-port` of `dashboard/server.py` |
 
 ## Role selection
 
@@ -89,7 +127,72 @@ components/uwb_poc/include/uwb_poc_config.h
 ```
 
 Build and flash once per board, changing the role between builds. Both boards
-must use the same PHY settings (the defaults below).
+must use the same PHY settings (the defaults below). Only the **anchor** joins
+Wi-Fi.
+
+## Dashboard
+
+After every range attempt the anchor sends one JSON UDP packet to the laptop.
+Run the server on the laptop:
+
+```bash
+cd dashboard
+pip install -r requirements.txt
+python server.py
+```
+
+Open <http://localhost:8080>. On Windows, allow Python through the firewall for
+UDP 4210. Nothing is simulated: an anchor appears when its first packet arrives
+and shows OFFLINE when it stops. Server options: `--udp-port` (default 4210),
+`--http-port` (8080), `--cmd-port` (4211).
+
+What the page shows:
+
+- **Anchor cards**: live distance, packet rate, lost packets, ok / bad counts and
+  the anchor's IP. Anchor 1 is always enabled; anchors 2 and 3 are switched on
+  and off with the buttons at the top.
+- **Average distance**: mean, spread, min / max and sample count over a
+  selectable window (0.25, 0.5, 1, 2 or 5 s). The default 0.25 s keeps the lag
+  small for a robot moving at 0.8 m/s.
+- **Position map**: type each anchor's real x / y (metres, one common origin).
+  Two anchors give two mirror-image candidate points, three or more give one
+  position.
+- **Distance history**: the last 30 seconds per anchor.
+- **Delay calibration**: opens in a popup from the header button, so the delay
+  controls are only touched when you want to correct the values.
+
+Packet fields (one JSON object per datagram): `anchor`, `tag`, `seq`, `dist`
+(null when the exchange failed), `range_ok`, `range_bad`, `dly_a`, `dly_t`,
+`cal`, `target`, `cal_avg`. More detail in
+[`dashboard/README.md`](dashboard/README.md).
+
+Good anchor log lines:
+
+```text
+UWB_REPORT: Wi-Fi started, joining "<ssid>"
+UWB_REPORT: listening for dashboard commands on UDP 4211
+UWB_REPORT: got IP <board ip>, sending to <server ip>:4210
+```
+
+## Antenna delay calibration
+
+Uncalibrated boards show a constant distance offset. To fix it:
+
+1. Place the tag at a distance you measured yourself.
+2. Click **Delay calibration** on the dashboard, type the true distance for the
+   anchor and press **Set**.
+3. The anchor compares its measured average (batches of 40 valid samples) with
+   the true distance and adjusts its own antenna delay and the tag's by the same
+   total amount until the error is under 8 mm (status **Locked**). It retunes
+   only if the error later grows past 20 mm.
+4. Press **Stop** to freeze the delays. The anchor's value is saved in flash
+   (NVS) once locked and reused after a reboot.
+
+Delays are limited to 15000-18000 (status **Delay limit reached** if it hits
+that). Only the sum of the two delays changes the distance, so the anchor keeps
+the two values equal. The delay columns on the dashboard are read-only. The
+anchor listens for the command on UDP 4211 and accepts it only from the
+dashboard server IP set in menuconfig.
 
 ## Default configuration
 
@@ -99,7 +202,7 @@ must use the same PHY settings (the defaults below).
 | Data rate | 6.8 Mbps |
 | Preamble length / PAC / code | 64 / 8 / 9 |
 | SPI clock | `UWB_POC_SPI_CLOCK_HZ` (2 MHz during init) |
-| TX / RX antenna delay | 16365 each (tuned on dev boards, recalibrate per board) |
+| TX / RX antenna delay | 16365 each by default, replaced by the calibrated value saved in flash |
 
 ## How ranging works
 
@@ -163,6 +266,9 @@ More detail: [`docs/interrupt_driven_ranging.md`](docs/interrupt_driven_ranging.
    UWB_RANGE: range tag=<id> anchor=<id> distance=<x.xx> m
    ```
 
+4. **Wi-Fi** (anchor): the `got IP` line appears and the anchor shows up on the
+   dashboard.
+
 ## Reading the diagnostics
 
 Both boards print a line once per second:
@@ -181,14 +287,17 @@ Diag: dev=0xdeca0302 state=2 role=<0|1> tx=.. rx_ok=.. rx_to=.. rx_err=.. range_
 | `rx_err` | RX errors or unexpected frames |
 | `range_ok` / `range_bad` | Valid / invalid range results |
 
-`Range: not valid yet` only means no distance has been computed. Only the
-**anchor** produces distances, so the tag keeps printing it even when ranging
-works.
+The anchor also prints `ANCHOR range: tag=.. distance=.. m` and a calibration
+line, `Delay: own=.. peer=.. target=.. avg=.. state=..` (state 0 idle, 1 tuning,
+2 locked, 3 limit). The tag prints its exchange counters. `Range: not valid yet`
+only means no distance has been computed. Only the **anchor** produces
+distances, so the tag keeps printing it even when ranging works.
 
 ## Troubleshooting
 
 | Symptom | Likely cause |
 |---|---|
+| `idf.py` is not recognized | You are in a normal PowerShell. Open the ESP-IDF PowerShell |
 | Device ID read fails | SPI wiring, RSTN, WAKEUP not grounded, or an unstable 3.3 V supply |
 | `Brownout detector was triggered` | 3.3 V rail dropping (check supply, shorts, BU03 start-up current). Do not disable the detector |
 | `TX done wait timeout`, or repeated 50 ms waits | IRQ wire missing or on the wrong pin (BU03 pin 22 to `UWB_POC_PIN_IRQ`) |
@@ -196,7 +305,21 @@ works.
 | Tag `rx_to` keeps rising, anchor `rx_ok` stays 0 | Anchor not running, antenna problem, or PHY mismatch between boards |
 | `FINAL late` | The delayed TX missed its slot. Remove logging in that path or raise `UWB_TAG_FINAL_DELAY_US` |
 | `BAD RESP` / `BAD FINAL` | Sequence number or frame mismatch between the two boards |
-| Distance has a constant offset | Antenna delay not calibrated (`UWB_POC_TX_ANT_DLY` / `UWB_POC_RX_ANT_DLY`) |
+| Dashboard shows nothing but ranging works | No `got IP` line (wrong SSID/password, or 5 GHz only), wrong server IP in menuconfig, or the firewall blocks UDP 4210 |
+| Dashboard receives data but Set (calibration) does nothing | See below |
+| Distance has a constant offset | Antenna delay not calibrated: use the dashboard's Delay calibration |
+
+**Commands from the dashboard do not reach the anchor.** The anchor logs every
+command it receives (`command from <ip>: ...`) and every one it rejects
+(`command ignored: sender <ip> is not the dashboard server <ip>`). If nothing is
+logged at all, the packet is not arriving. The usual cause is a VPN on the
+laptop: for example **Tailscale** with *accept routes* enabled sends traffic for
+`192.168.x.x` into the tailnet instead of the local Wi-Fi. Turn the VPN off or
+run `tailscale set --accept-routes=false`, then check that the route uses Wi-Fi:
+
+```powershell
+Find-NetRoute -RemoteIPAddress <anchor ip> | Select-Object InterfaceAlias,IPAddress
+```
 
 Track further findings in [`docs/known_issues.md`](docs/known_issues.md).
 
@@ -223,3 +346,4 @@ Keep raw `dwt_*` usage inside `components/uwb_poc` and `components/uwb_port`.
 - [`docs/bringup_checklist.md`](docs/bringup_checklist.md): bring-up checklist
 - [`docs/ranging_test_plan.md`](docs/ranging_test_plan.md): test plan
 - [`docs/known_issues.md`](docs/known_issues.md): known issues
+- [`dashboard/README.md`](dashboard/README.md): running the dashboard
