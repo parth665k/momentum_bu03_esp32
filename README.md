@@ -2,19 +2,36 @@
 
 Firmware and dashboard for measuring distance with the Ai-Thinker **BU03** UWB
 module (Qorvo **DW3000**) on an **ESP32** over SPI, using **double-sided
-two-way ranging (DS-TWR)**. The anchor reports every range over Wi-Fi to a
-laptop dashboard, and the dashboard can calibrate the antenna delay live.
+two-way ranging (DS-TWR)**. The anchor polls, the tag computes every range and
+reports it over Wi-Fi to a laptop dashboard, and the dashboard can calibrate the
+antenna delay live.
 
 Two boards are supported: a plain ESP32 dev board and the LLC board (ESP32-S3).
 
 ```text
-  tag --UWB--> anchor --Wi-Fi UDP 4210 (JSON)--> dashboard/server.py --WebSocket--> browser
-                  ^                                       |
-                  +------ Wi-Fi UDP 4211 (commands) ------+
+  anchor --UWB--> tag --Wi-Fi UDP 4210 (JSON)--> dashboard/server.py --WebSocket--> browser
+                   ^                                       |
+                   +------ Wi-Fi UDP 4211 (commands) ------+
 ```
 
 The ranging task is **interrupt-driven**: it sleeps until the DW3000 raises its
 IRQ line instead of polling the status register on a timer.
+
+## Status
+
+- **Working (reported by the author, 2026-12-10):** the anchor polls, the tag
+  computes the distance and reports it over Wi-Fi, and the dashboard shows it.
+- **Not yet verified after the role change:** live delay calibration from the
+  dashboard (the controller now runs on the tag), long-run stability, and the
+  antenna delay on the LLC board (the default 16365 was tuned on the dev boards).
+- **Not supported:** more than one tag or one anchor in firmware (see
+  [`docs/known_issues.md`](docs/known_issues.md)).
+
+**Roles changed compared with earlier versions.** Before this change the tag
+sent Poll and Final and the anchor computed and reported the distance. Now the
+anchor sends Poll and Final and the **tag** computes and reports. Firmware from
+the two versions does not interoperate, so flash both boards from the same
+version.
 
 ## Scope
 
@@ -22,7 +39,7 @@ IRQ line instead of polling the status register on a timer.
 - DW3000 driver integration (Qorvo driver, vendored)
 - DS-TWR ranging, **one tag + one anchor**
 - IRQ-driven event handling
-- Wi-Fi UDP reporting from the anchor to a laptop dashboard (the tag has no Wi-Fi)
+- Wi-Fi UDP reporting from the tag to a laptop dashboard (the anchor has no Wi-Fi)
 - Live antenna-delay calibration started from the dashboard
 
 ## Not in scope
@@ -37,7 +54,7 @@ IRQ line instead of polling the status register on a timer.
 - ESP-IDF **v5.5.1**, target `esp32` (dev boards) or `esp32s3` (LLC board)
 - Two boards, each wired to a BU03 (see [Wiring](#wiring-esp32-dev-board))
 - A 3.3 V supply that can deliver at least 200 mA peak per module
-- For the dashboard: Python 3 on a laptop on the same 2.4 GHz Wi-Fi network as the anchor
+- For the dashboard: Python 3 on a laptop on the same 2.4 GHz Wi-Fi network as the tag
 
 ## Wiring (ESP32 dev board)
 
@@ -85,6 +102,17 @@ idf.py -p COM5 flash monitor
 Exit the monitor with `Ctrl+]`. Set the flash size in menuconfig to match your
 module if the build complains.
 
+Notes when switching boards:
+
+- `idf.py set-target esp32s3` (LLC board) or `esp32` (dev board) regenerates
+  `sdkconfig` and saves the old one as `sdkconfig.old`. Re-check the flash size
+  and, on the tag build, the Wi-Fi settings.
+- If `set-target` says the target is "not consistent with target ... in the
+  environment", the shell has `IDF_TARGET` set. Clear it for this session with
+  `Remove-Item Env:IDF_TARGET` and run `set-target` again.
+- If `fullclean` says the `build` folder is not a CMake build directory, delete
+  the `build` folder manually and run `set-target` again.
+
 ### Wi-Fi settings and secrets
 
 `sdkconfig` is generated per target and is **not tracked by git**. Keep your own
@@ -111,8 +139,8 @@ The remaining settings are under **UWB report (Wi-Fi to dashboard)** in
 |---|---|---|
 | Wi-Fi SSID / password | `myssid` / empty | 2.4 GHz network only |
 | Dashboard server IPv4 address | `192.168.1.16` | The laptop's Wi-Fi IPv4 address (`ipconfig` on Windows). Change it to yours |
-| Dashboard server UDP port | 4210 | Anchor sends reports here |
-| UDP port the anchor listens on for dashboard commands | 4211 | Must match `--cmd-port` of `dashboard/server.py` |
+| Dashboard server UDP port | 4210 | The tag sends reports here |
+| UDP port the tag listens on for dashboard commands | 4211 | Must match `--cmd-port` of `dashboard/server.py` |
 
 ## Role selection
 
@@ -127,12 +155,21 @@ components/uwb_poc/include/uwb_poc_config.h
 ```
 
 Build and flash once per board, changing the role between builds. Both boards
-must use the same PHY settings (the defaults below). Only the **anchor** joins
+must use the same PHY settings (the defaults below). Only the **tag** joins
 Wi-Fi.
+
+| | Anchor (`UWB_ROLE_ANCHOR`) | Tag (`UWB_ROLE_TAG`) |
+|---|---|---|
+| UWB frames | Sends Poll and Final, receives Resp | Receives Poll and Final, sends Resp |
+| Computes distance | No | **Yes** |
+| Wi-Fi and dashboard link | No | **Yes** (UDP 4210 out, 4211 commands in) |
+| Delay calibration | Follows the delay the tag sends in Resp | Controller: tunes its own delay and the anchor's |
+| Radio | Mostly transmits, polls continuously | Stays in receive until a Poll arrives |
+| Needs Wi-Fi settings in its build | No | Yes |
 
 ## Dashboard
 
-After every range attempt the anchor sends one JSON UDP packet to the laptop.
+After every range attempt the tag sends one JSON UDP packet to the laptop.
 Run the server on the laptop:
 
 ```bash
@@ -142,14 +179,14 @@ python server.py
 ```
 
 Open <http://localhost:8080>. On Windows, allow Python through the firewall for
-UDP 4210. Nothing is simulated: an anchor appears when its first packet arrives
-and shows OFFLINE when it stops. Server options: `--udp-port` (default 4210),
+UDP 4210. Nothing is simulated: an anchor appears when the tag first reports a
+range to it and shows OFFLINE when that stops. Server options: `--udp-port` (default 4210),
 `--http-port` (8080), `--cmd-port` (4211).
 
 What the page shows:
 
 - **Anchor cards**: live distance, packet rate, lost packets, ok / bad counts and
-  the anchor's IP. Anchor 1 is always enabled; anchors 2 and 3 are switched on
+  the IP of the tag that reports it. Anchor 1 is always enabled; anchors 2 and 3 are switched on
   and off with the buttons at the top.
 - **Average distance**: mean, spread, min / max and sample count over a
   selectable window (0.25, 0.5, 1, 2 or 5 s). The default 0.25 s keeps the lag
@@ -166,7 +203,7 @@ Packet fields (one JSON object per datagram): `anchor`, `tag`, `seq`, `dist`
 `cal`, `target`, `cal_avg`. More detail in
 [`dashboard/README.md`](dashboard/README.md).
 
-Good anchor log lines:
+Good tag log lines:
 
 ```text
 UWB_REPORT: Wi-Fi started, joining "<ssid>"
@@ -181,17 +218,17 @@ Uncalibrated boards show a constant distance offset. To fix it:
 1. Place the tag at a distance you measured yourself.
 2. Click **Delay calibration** on the dashboard, type the true distance for the
    anchor and press **Set**.
-3. The anchor compares its measured average (batches of 40 valid samples) with
-   the true distance and adjusts its own antenna delay and the tag's by the same
+3. The tag compares its measured average (batches of 40 valid samples) with
+   the true distance and adjusts its own antenna delay and the anchor's by the same
    total amount until the error is under 8 mm (status **Locked**). It retunes
    only if the error later grows past 20 mm.
-4. Press **Stop** to freeze the delays. The anchor's value is saved in flash
+4. Press **Stop** to freeze the delays. Each node's value is saved in flash
    (NVS) once locked and reused after a reboot.
 
 Delays are limited to 15000-18000 (status **Delay limit reached** if it hits
-that). Only the sum of the two delays changes the distance, so the anchor keeps
+that). Only the sum of the two delays changes the distance, so the tag keeps
 the two values equal. The delay columns on the dashboard are read-only. The
-anchor listens for the command on UDP 4211 and accepts it only from the
+tag listens for the command on UDP 4211 and accepts it only from the
 dashboard server IP set in menuconfig.
 
 ## Default configuration
@@ -206,15 +243,41 @@ dashboard server IP set in menuconfig.
 
 ## How ranging works
 
-1. **Poll**: the tag transmits a Poll and the radio switches to RX automatically.
-2. **Response**: the anchor receives the Poll and replies immediately.
-3. **Final**: the tag schedules a delayed Final transmission carrying its three
-   timestamps. The anchor receives it and computes the time of flight:
+1. **Poll**: the anchor transmits a Poll and the radio switches to RX automatically.
+2. **Response**: the tag receives the Poll and replies immediately.
+3. **Final**: the anchor schedules a delayed Final transmission carrying its three
+   timestamps. The tag receives it and computes the time of flight:
 
    `ToF = (Ra * Rb - Da * Db) / (Ra + Rb + Da + Db)`
 
    Distance = ToF x speed of light. Results outside 0-200 m are rejected, and a
    result is treated as stale after 200 ms.
+
+Which node measures what: the anchor measures `Ra = resp_rx - poll_tx` and
+`Da = final_tx - resp_rx` and sends them in the Final together with the raw
+timestamps. The tag measures `Db = resp_tx - poll_rx` and
+`Rb = final_rx - resp_tx` itself, then applies the formula.
+
+### Frame format
+
+All frames start with an 8-byte header. Multi-byte fields are little endian.
+
+| Offset | Size | Field |
+|---:|---:|---|
+| 0-1 | 2 | Magic `0x4D 0x55` |
+| 2 | 1 | Type: 1 Poll, 2 Resp, 3 Final |
+| 3 | 1 | Sequence number (set by the anchor, echoed by the tag) |
+| 4-5 | 2 | Tag ID (0 in the broadcast Poll) |
+| 6-7 | 2 | Anchor ID |
+
+| Frame | Sent by | Length | Extra fields |
+|---|---|---:|---|
+| Poll | Anchor | 8 | none |
+| Resp | Tag | 11 | 8-9 antenna delay the anchor must use, 10 flags (1 apply, 2 save) |
+| Final | Anchor | 22 | 8 `poll_tx`, 12 `resp_rx`, 16 `final_tx` (32-bit timestamps), 20 antenna delay the anchor used |
+
+The tag takes the anchor ID from the Poll, so it can report which anchor a
+distance belongs to. Until the first Poll arrives it reports nothing.
 
 Timing constants (in `components/uwb_poc/source/uwb_poc_ranging.c`):
 
@@ -222,7 +285,7 @@ Timing constants (in `components/uwb_poc/source/uwb_poc_ranging.c`):
 |---|---|---|
 | `UWB_RX_TIMEOUT_UUS` | 10000 | Hardware RX timeout (about 10 ms) |
 | `UWB_RX_AFTER_TX_DELAY_UUS` | 150 | RX turn-on delay after a TX |
-| `UWB_TAG_FINAL_DELAY_US` | 5000 | Delay from Response RX to Final TX |
+| `UWB_ANCHOR_FINAL_DELAY_US` | 5000 | Delay from Response RX to Final TX |
 | `UWB_RANGE_WAIT_MAX_MS` | 50 | Safety timeout on the IRQ wait |
 
 **Keep logging out of the path between receiving the Response and transmitting
@@ -260,13 +323,13 @@ More detail: [`docs/interrupt_driven_ranging.md`](docs/interrupt_driven_ranging.
    UWB_PORT_IRQ: IRQ interrupt initialized GPIO=<34 or 7> edge=positive
    ```
 
-3. **DS-TWR**: the anchor prints a distance and `range_ok` increases.
+3. **DS-TWR**: the tag prints a distance and `range_ok` increases.
 
    ```text
    UWB_RANGE: range tag=<id> anchor=<id> distance=<x.xx> m
    ```
 
-4. **Wi-Fi** (anchor): the `got IP` line appears and the anchor shows up on the
+4. **Wi-Fi** (tag): the `got IP` line appears and the anchor shows up on the
    dashboard.
 
 ## Reading the diagnostics
@@ -287,11 +350,12 @@ Diag: dev=0xdeca0302 state=2 role=<0|1> tx=.. rx_ok=.. rx_to=.. rx_err=.. range_
 | `rx_err` | RX errors or unexpected frames |
 | `range_ok` / `range_bad` | Valid / invalid range results |
 
-The anchor also prints `ANCHOR range: tag=.. distance=.. m` and a calibration
+The tag also prints `TAG range: anchor=.. distance=.. m` and a calibration
 line, `Delay: own=.. peer=.. target=.. avg=.. state=..` (state 0 idle, 1 tuning,
-2 locked, 3 limit). The tag prints its exchange counters. `Range: not valid yet`
-only means no distance has been computed. Only the **anchor** produces
-distances, so the tag keeps printing it even when ranging works.
+2 locked, 3 limit; on the tag `own` is the tag's delay and `peer` the anchor's).
+The anchor prints its exchange counters. Only the **tag** produces distances, so
+the anchor never prints a distance even when ranging works. On the tag `rx_ok`
+is normally twice `tx` (it receives Poll and Final for every Response).
 
 ## Troubleshooting
 
@@ -302,14 +366,16 @@ distances, so the tag keeps printing it even when ranging works.
 | `Brownout detector was triggered` | 3.3 V rail dropping (check supply, shorts, BU03 start-up current). Do not disable the detector |
 | `TX done wait timeout`, or repeated 50 ms waits | IRQ wire missing or on the wrong pin (BU03 pin 22 to `UWB_POC_PIN_IRQ`) |
 | `radio stuck #N` | The recovery path ran. Check the supply and the IRQ wire |
-| Tag `rx_to` keeps rising, anchor `rx_ok` stays 0 | Anchor not running, antenna problem, or PHY mismatch between boards |
-| `FINAL late` | The delayed TX missed its slot. Remove logging in that path or raise `UWB_TAG_FINAL_DELAY_US` |
+| Anchor `rx_to` keeps rising, tag `rx_ok` stays 0 | Tag not running, antenna problem, or PHY mismatch between boards |
+| `FINAL late` | The delayed TX missed its slot. Remove logging in that path or raise `UWB_ANCHOR_FINAL_DELAY_US` |
 | `BAD RESP` / `BAD FINAL` | Sequence number or frame mismatch between the two boards |
 | Dashboard shows nothing but ranging works | No `got IP` line (wrong SSID/password, or 5 GHz only), wrong server IP in menuconfig, or the firewall blocks UDP 4210 |
 | Dashboard receives data but Set (calibration) does nothing | See below |
 | Distance has a constant offset | Antenna delay not calibrated: use the dashboard's Delay calibration |
+| Dashboard shows nothing, anchor log shows completed exchanges | The **tag** build is missing the Wi-Fi settings, or it is not the board with role TAG |
+| Boards flashed from different versions | Roles differ (older firmware has the tag as initiator). Reflash both |
 
-**Commands from the dashboard do not reach the anchor.** The anchor logs every
+**Commands from the dashboard do not reach the tag.** The tag logs every
 command it receives (`command from <ip>: ...`) and every one it rejects
 (`command ignored: sender <ip> is not the dashboard server <ip>`). If nothing is
 logged at all, the packet is not arriving. The usual cause is a VPN on the
@@ -318,7 +384,7 @@ laptop: for example **Tailscale** with *accept routes* enabled sends traffic for
 run `tailscale set --accept-routes=false`, then check that the route uses Wi-Fi:
 
 ```powershell
-Find-NetRoute -RemoteIPAddress <anchor ip> | Select-Object InterfaceAlias,IPAddress
+Find-NetRoute -RemoteIPAddress <tag ip> | Select-Object InterfaceAlias,IPAddress
 ```
 
 Track further findings in [`docs/known_issues.md`](docs/known_issues.md).

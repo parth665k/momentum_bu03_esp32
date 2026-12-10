@@ -22,8 +22,8 @@ typedef void (*uwb_poc_range_cb_t)(const uwb_range_t *range);
 esp_err_t uwb_poc_set_range_callback(uwb_poc_range_cb_t cb);
 
 /*
- * Live antenna-delay calibration (anchor). Give the true tag-anchor distance
- * in metres; the anchor then tunes its own delay and the tag's until the
+ * Live antenna-delay calibration (tag). Give the true tag-anchor distance in
+ * metres; the tag then tunes its own delay and the anchor's until the
  * measured mean matches it. Safe to call from any task.
  */
 esp_err_t uwb_poc_cal_set_target(float true_m);

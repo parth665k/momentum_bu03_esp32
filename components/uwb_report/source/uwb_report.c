@@ -48,6 +48,12 @@ static void on_range(const uwb_range_t *range)
         return;
     }
 
+    /* The tag does not know the anchor until the first POLL arrives. Without an
+     * anchor id the dashboard would invent an "anchor 0", so report nothing. */
+    if (range->anchor_id == 0U) {
+        return;
+    }
+
     report_item_t item = {
         .seq = s_seq++,
         .anchor_id = range->anchor_id,
@@ -100,8 +106,16 @@ static void report_task(void *arg)
 
         uwb_cal_t cal = {0};
         (void)uwb_poc_get_cal(&cal);
+        char dly_a[16];
         char target[16];
         char cal_avg[16];
+        /* On the tag own_dly is the tag's delay and peer_dly the anchor's
+         * (0 = the anchor has not reported yet). */
+        if (cal.peer_dly != 0U) {
+            snprintf(dly_a, sizeof(dly_a), "%u", (unsigned)cal.peer_dly);
+        } else {
+            snprintf(dly_a, sizeof(dly_a), "null");
+        }
         if (cal.target_m > 0.0f) {
             snprintf(target, sizeof(target), "%.3f", (double)cal.target_m);
         } else {
@@ -116,7 +130,7 @@ static void report_task(void *arg)
         int len = snprintf(buf, sizeof(buf),
                            "{\"anchor\":%u,\"tag\":%u,\"seq\":%lu,\"dist\":%s,"
                            "\"range_ok\":%lu,\"range_bad\":%lu,"
-                           "\"dly_a\":%u,\"dly_t\":%u,\"cal\":%u,"
+                           "\"dly_a\":%s,\"dly_t\":%u,\"cal\":%u,"
                            "\"target\":%s,\"cal_avg\":%s}",
                            (unsigned)item.anchor_id,
                            (unsigned)item.tag_id,
@@ -124,8 +138,8 @@ static void report_task(void *arg)
                            dist,
                            (unsigned long)diag.range_ok_count,
                            (unsigned long)diag.range_invalid_count,
+                           dly_a,
                            (unsigned)cal.own_dly,
-                           (unsigned)cal.peer_dly,
                            (unsigned)cal.state,
                            target,
                            cal_avg);
@@ -147,7 +161,7 @@ static void report_task(void *arg)
 
 /*
  * Commands from the dashboard (UDP, JSON), accepted only from the server IP:
- *   {"cmd":"target","dist":1.500}   true distance in metres, start tuning
+ *   {"cmd":"target","dist":1.500}   true distance in metres, start tuning (tag)
  *   {"cmd":"stop"}                  stop tuning, keep current delays
  */
 static void handle_cmd(const char *msg)

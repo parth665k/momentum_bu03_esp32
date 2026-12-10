@@ -18,7 +18,8 @@ menu "UWB report (Wi-Fi to dashboard)"
         string "Dashboard server IPv4 address"
         default "192.168.1.16"
         help
-            IP address of the laptop running dashboard/server.py.
+            IP address of the laptop running dashboard/server.py. Only the tag
+            joins Wi-Fi and reports to it.
 
     config UWB_REPORT_SERVER_PORT
         int "Dashboard server UDP port"
@@ -26,11 +27,12 @@ menu "UWB report (Wi-Fi to dashboard)"
         range 1 65535
 
     config UWB_REPORT_CMD_PORT
-        int "UDP port the anchor listens on for dashboard commands"
+        int "UDP port the tag listens on for dashboard commands"
         default 4211
         range 1 65535
         help
             The dashboard sends the true distance here to start delay tuning.
-            Must match --cmd-port of dashboard/server.py.
+            The tag tunes itself and the anchor over UWB. Must match --cmd-port
+            of dashboard/server.py.
 
 endmenu

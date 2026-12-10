@@ -1,14 +1,16 @@
 /*
  * Live antenna-delay calibration.
  *
- * The anchor knows the true distance (typed on the dashboard) and compares it
- * with its own measured mean. It moves its own antenna delay and the tag's by
- * the same total amount, keeping the two values as close to each other as
- * possible, until the error is inside a small dead band. The tag's new value
- * travels inside the RESP frame; the tag reports the delay it actually used
- * inside every FINAL frame, and the anchor ignores samples until the two agree.
+ * The tag is the controller: it computes the distance and holds the dashboard
+ * link. It knows the true distance (typed on the dashboard) and compares it
+ * with its own measured mean. It moves its own antenna delay and the anchor's
+ * by the same total amount, keeping the two values as close to each other as
+ * possible, until the error is inside a small dead band. The anchor (the
+ * follower, which sends Poll and Final) gets its new value inside the RESP
+ * frame; it reports the delay it actually used inside every FINAL frame, and
+ * the tag ignores samples until the two agree.
  *
- * Model (DS-TWR): measured distance = true distance - K * (anchor_dly + tag_dly),
+ * Model (DS-TWR): measured distance = true distance - K * (anchor_dly + peer_dly),
  * with K = c * DWT_TIME_UNITS (about 4.69 mm per unit). Only the SUM of the two
  * delays changes the distance, so the split between the nodes is free and is
  * used to keep them equal.
@@ -46,7 +48,7 @@ static volatile bool s_active;
 static volatile float s_target_m;
 static volatile uint32_t s_gen;
 
-/* Ranging task only (anchor). */
+/* Ranging task only (tag, the controller). */
 static volatile uint8_t s_state;   /* 0 idle, 1 tuning, 2 locked, 3 limit */
 static volatile float s_avg_m = -1.0f;
 static uint32_t s_seen_gen;
@@ -129,9 +131,9 @@ static void save_own(void)
     nvs_close(h);
 }
 
-/* ---- tag side ---- */
+/* ---- follower side (anchor) ---- */
 
-void uwb_poc_cal_tag_on_resp(uint16_t cmd_dly, uint8_t flags)
+void uwb_poc_cal_follower_on_resp(uint16_t cmd_dly, uint8_t flags)
 {
     if ((flags & UWB_CAL_FLAG_APPLY) == 0U) {
         return;
@@ -139,14 +141,14 @@ void uwb_poc_cal_tag_on_resp(uint16_t cmd_dly, uint8_t flags)
     const uint16_t d = clamp_dly(cmd_dly);
     if (d != s_dly) {
         set_radio_delay(d);
-        ESP_LOGI(TAG, "tag delay now %u", (unsigned)d);
+        ESP_LOGI(TAG, "anchor delay now %u", (unsigned)d);
     }
     if ((flags & UWB_CAL_FLAG_SAVE) != 0U && d == s_dly) {
         save_own();
     }
 }
 
-/* ---- anchor side ---- */
+/* ---- controller side (tag) ---- */
 
 void uwb_poc_cal_resp_fields(uint16_t *cmd_dly, uint8_t *flags)
 {
@@ -155,13 +157,13 @@ void uwb_poc_cal_resp_fields(uint16_t *cmd_dly, uint8_t *flags)
                        (s_state == 2U ? UWB_CAL_FLAG_SAVE : 0U));
 }
 
-void uwb_poc_cal_anchor_update(bool valid, float dist_m, uint16_t tag_dly)
+void uwb_poc_cal_controller_update(bool valid, float dist_m, uint16_t peer_dly)
 {
     if (!s_peer_known) {
         s_peer_known = true;
-        s_peer_cmd = tag_dly;
+        s_peer_cmd = peer_dly;
     }
-    s_peer_reported = tag_dly;
+    s_peer_reported = peer_dly;
 
     if (s_gen != s_seen_gen) {  /* new target from the dashboard */
         s_seen_gen = s_gen;
@@ -173,7 +175,7 @@ void uwb_poc_cal_anchor_update(bool valid, float dist_m, uint16_t tag_dly)
     if (!s_active || !valid) {
         return;
     }
-    if (tag_dly != s_peer_cmd) {
+    if (peer_dly != s_peer_cmd) {
         return; /* tag has not adopted the new value yet */
     }
 
@@ -192,7 +194,7 @@ void uwb_poc_cal_anchor_update(bool valid, float dist_m, uint16_t tag_dly)
         if (s_state != 2U) {
             s_state = 2U;
             save_own();
-            ESP_LOGI(TAG, "locked: anchor=%u tag=%u error=%.1f mm",
+            ESP_LOGI(TAG, "locked: tag=%u anchor=%u error=%.1f mm",
                      (unsigned)s_dly, (unsigned)s_peer_cmd, (double)(err * 1000.0f));
         }
         return;
@@ -201,18 +203,18 @@ void uwb_poc_cal_anchor_update(bool valid, float dist_m, uint16_t tag_dly)
     /* Longer measured distance than true -> raise the delays. */
     const int32_t total = (int32_t)lroundf(CAL_GAIN * err / CAL_M_PER_UNIT);
     const int32_t sum = (int32_t)s_dly + (int32_t)s_peer_cmd + total;
-    const int32_t a = sum / 2;
-    const int32_t t = sum - a;       /* equal split, differ by at most 1 */
-    const uint16_t a_new = clamp_dly(a);
-    const uint16_t t_new = clamp_dly(t);
+    const int32_t own = sum / 2;
+    const int32_t peer = sum - own;  /* equal split, differ by at most 1 */
+    const uint16_t own_new = clamp_dly(own);
+    const uint16_t peer_new = clamp_dly(peer);
 
-    set_radio_delay(a_new);
-    s_peer_cmd = t_new;
+    set_radio_delay(own_new);
+    s_peer_cmd = peer_new;
     s_cmd_valid = true;
-    s_state = (a_new != a || t_new != t) ? 3U : 1U;
-    ESP_LOGI(TAG, "mean=%.3f m target=%.3f m err=%.1f mm -> anchor=%u tag=%u",
+    s_state = (own_new != own || peer_new != peer) ? 3U : 1U;
+    ESP_LOGI(TAG, "mean=%.3f m target=%.3f m err=%.1f mm -> tag=%u anchor=%u",
              (double)mean, (double)s_target_m, (double)(err * 1000.0f),
-             (unsigned)a_new, (unsigned)t_new);
+             (unsigned)own_new, (unsigned)peer_new);
 }
 
 /* ---- public API ---- */

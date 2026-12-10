@@ -2,10 +2,11 @@
 """
 Momentum BU03 UWB dashboard server.
 
-  anchors --UDP/JSON--> this server --WebSocket--> browser (static/index.html)
+  tag --UDP/JSON--> this server --WebSocket--> browser (static/index.html)
 
-Only real anchor packets are shown. Nothing is simulated: an anchor appears
-on the page when its first packet arrives, and shows OFFLINE if it goes quiet.
+The tag computes every distance and is the only node on Wi-Fi. Only real tag
+packets are shown. Nothing is simulated: an anchor appears on the page when the
+tag first reports a range to it, and shows OFFLINE if it goes quiet.
 
 Usage:
   pip install -r requirements.txt
@@ -13,16 +14,18 @@ Usage:
 
 Then open http://localhost:8080
 
-Anchor packet (one JSON object per UDP datagram):
+Tag packet (one JSON object per UDP datagram):
   {"anchor":1,"tag":1,"dist":2.347,"seq":1042,"range_ok":1030,"range_bad":12}
   - "dist" is null when a ranging exchange failed
-  - "seq" increments per packet from that anchor, used to count lost packets
-  - delay calibration fields: "dly_a" / "dly_t" (anchor and tag antenna delay),
-    "cal" (0 idle, 1 tuning, 2 locked, 3 limit), "target" (true distance the
-    anchor holds, or null), "cal_avg" (mean of its last batch, or null)
+  - "anchor" is the anchor the distance was measured to, "tag" is the reporter
+  - "seq" increments per packet from the tag, used to count lost packets
+  - delay calibration fields: "dly_a" / "dly_t" (anchor and tag antenna delay,
+    "dly_a" is null until the anchor has reported), "cal" (0 idle, 1 tuning,
+    2 locked, 3 limit), "target" (true distance the tag holds, or null),
+    "cal_avg" (mean of its last batch, or null)
 
-Commands sent back to the anchor (UDP, port --cmd-port, from the browser):
-  {"cmd":"target","dist":1.5}   true distance in metres, anchor starts tuning
+Commands sent back to the tag (UDP, port --cmd-port, from the browser):
+  {"cmd":"target","dist":1.5}   true distance in metres, tag starts tuning
   {"cmd":"stop"}                stop tuning, keep the delays as they are
 """
 import argparse
@@ -44,10 +47,11 @@ cmd_port = 4211
 
 
 def send_cmd(aid, cmd):
-    """Send a command to the anchor's real IP (taken from its last packet)."""
+    """Send a command to the tag's real IP (source of the last packet for
+    this anchor id)."""
     s = state.get(aid)
     if udp_transport is None or not s or not s.get("ip"):
-        print(f"CMD not sent: anchor {aid} has not reported yet", flush=True)
+        print(f"CMD not sent: no tag has reported anchor {aid} yet", flush=True)
         return
     udp_transport.sendto(json.dumps(cmd).encode(), (s["ip"], cmd_port))
     print(f"CMD TX | anchor={aid} | {cmd}", flush=True)
@@ -84,7 +88,7 @@ def broadcast(msg):
 
 
 def ingest(pkt, ip=None):
-    """Handle one decoded anchor packet."""
+    """Handle one decoded tag packet."""
     try:
         aid = int(pkt["anchor"])
         seq = int(pkt.get("seq", 0))
@@ -105,7 +109,7 @@ def ingest(pkt, ip=None):
         if seq > s["seq"] + 1:
             s["lost"] += seq - s["seq"] - 1
         elif seq < s["seq"]:
-            s["lost"] = 0  # anchor rebooted, counters restarted
+            s["lost"] = 0  # tag rebooted, counters restarted
     s["seq"] = seq
     s.update(
         ip=ip,
@@ -166,7 +170,7 @@ def snapshot():
     }
 
 
-class AnchorUdp(asyncio.DatagramProtocol):
+class TagUdp(asyncio.DatagramProtocol):
     def datagram_received(self, data, addr):
         try:
             pkt = json.loads(data)
@@ -205,7 +209,7 @@ async def main():
     ap.add_argument("--udp-port", type=int, default=4210)
     ap.add_argument("--http-port", type=int, default=8080)
     ap.add_argument("--cmd-port", type=int, default=4211,
-                    help="UDP port the anchors listen on for commands")
+                    help="UDP port the tag listens on for commands")
     args = ap.parse_args()
     global udp_transport, cmd_port
     cmd_port = args.cmd_port
@@ -218,9 +222,9 @@ async def main():
 
     loop = asyncio.get_running_loop()
     udp_transport, _ = await loop.create_datagram_endpoint(
-        AnchorUdp, local_addr=("0.0.0.0", args.udp_port)
+        TagUdp, local_addr=("0.0.0.0", args.udp_port)
     )
-    print(f"listening for anchors on UDP {args.udp_port}")
+    print(f"listening for the tag on UDP {args.udp_port}")
     print(f"open http://localhost:{args.http_port}")
     await asyncio.Event().wait()
 

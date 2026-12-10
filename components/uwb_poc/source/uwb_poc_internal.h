@@ -29,20 +29,20 @@ void uwb_poc_diag_inc_rx_timeout(void);
 void uwb_poc_diag_inc_rx_error(void);
 void uwb_poc_diag_update_range(float distance_m, bool valid);
 typedef enum {
-    UWB_TAG_EV_POLL = 0,
-    UWB_TAG_EV_FINAL_OK,
-    UWB_TAG_EV_FINAL_LATE,
-    UWB_TAG_EV_RESP_BAD,
-} uwb_tag_event_t;
+    UWB_INIT_EV_POLL = 0,
+    UWB_INIT_EV_FINAL_OK,
+    UWB_INIT_EV_FINAL_LATE,
+    UWB_INIT_EV_RESP_BAD,
+} uwb_init_event_t;
 
-void uwb_poc_diag_tag_event(uwb_tag_event_t ev, uint16_t anchor_id);
+void uwb_poc_diag_init_event(uwb_init_event_t ev, uint16_t tag_id);
 esp_err_t uwb_poc_diag_get(uwb_diag_t *diag);
 
 /* Antenna-delay calibration (uwb_poc_cal.c). */
-#define UWB_CAL_FLAG_APPLY 0x01U /* RESP carries a delay the tag must use */
-#define UWB_CAL_FLAG_SAVE 0x02U  /* delay is final, tag may store it in flash */
+#define UWB_CAL_FLAG_APPLY 0x01U /* RESP carries a delay the anchor must use */
+#define UWB_CAL_FLAG_SAVE 0x02U  /* delay is final, anchor may store it in flash */
 
 uint16_t uwb_poc_cal_delay(void); /* current own delay, loads flash on first call */
-void uwb_poc_cal_tag_on_resp(uint16_t cmd_dly, uint8_t flags);
+void uwb_poc_cal_follower_on_resp(uint16_t cmd_dly, uint8_t flags);
 void uwb_poc_cal_resp_fields(uint16_t *cmd_dly, uint8_t *flags);
-void uwb_poc_cal_anchor_update(bool valid, float dist_m, uint16_t tag_dly);
+void uwb_poc_cal_controller_update(bool valid, float dist_m, uint16_t peer_dly);

@@ -78,7 +78,7 @@ dialog#calDialog::backdrop{background:rgba(0,0,0,.65)}
 </header>
 
 <div class="anchor-controls" id="anchorControls"></div>
-<div id="empty">Waiting for the active anchor's real UDP packets...</div>
+<div id="empty">Waiting for the tag's real UDP packets...</div>
 <div id="cards"></div>
 <div id="hint">Dashed boxes: anchor position not set yet. Enter where each anchor really is (metres, same origin and axes for all), otherwise the position is wrong.</div>
 
@@ -94,10 +94,10 @@ dialog#calDialog::backdrop{background:rgba(0,0,0,.65)}
 
 <dialog id="calDialog"><div class="dlgin" id="calPanel">
   <div class="dlghead"><h3>Antenna delay calibration</h3><button type="button" id="calClose" class="hbtn">Close</button></div>
-  <p class="note">Put the tag at a distance you measured yourself, type it in and press Set. The anchor then adjusts its own delay and the tag's in real time until its measured average matches. The delay values below are read-only; they are what the nodes are using right now.</p>
+  <p class="note">Put the tag at a distance you measured yourself, type it in and press Set. The tag then adjusts its own delay and the anchor's in real time until its measured average matches. The delay values below are read-only; they are what the nodes are using right now.</p>
   <div class="calwrap">
   <table class="cal">
-    <thead><tr><th>Anchor</th><th>True distance (m)</th><th>Anchor holds</th><th>Measured avg</th><th>Error</th><th>Anchor delay</th><th>Tag delay</th><th>Difference</th><th>Status</th></tr></thead>
+    <thead><tr><th>Anchor</th><th>True distance (m)</th><th>Tag holds</th><th>Measured avg</th><th>Error</th><th>Anchor delay</th><th>Tag delay</th><th>Difference</th><th>Status</th></tr></thead>
     <tbody id="calBody"><tr><td colspan="9">No anchors yet.</td></tr></tbody>
   </table>
   </div>
@@ -256,7 +256,7 @@ function renderCal(list, now) {
   for (const a of list) {
     const c = a.cal, off = now - a.t >= LIVE_S;
     c.tr.classList.toggle("off", off);
-    const has = a.dlyA != null;
+    const hasA = a.dlyA != null, hasT = a.dlyT != null;
     c.tgt.textContent = a.target != null ? a.target.toFixed(3) + " m" : "-";
     c.avg.textContent = a.calAvg != null ? a.calAvg.toFixed(3) + " m" : "-";
     if (a.calAvg != null && a.target != null) {
@@ -264,10 +264,10 @@ function renderCal(list, now) {
       c.err.textContent = (mm > 0 ? "+" : "") + mm.toFixed(1) + " mm";
       c.err.className = "ro cerr " + (Math.abs(mm) <= 8 ? "good" : Math.abs(mm) <= 30 ? "warn" : "bad");
     } else { c.err.textContent = "-"; c.err.className = "ro cerr"; }
-    c.da.textContent = has ? String(a.dlyA) : "-";
-    c.dt.textContent = has && a.dlyT ? String(a.dlyT) : "-";
-    c.dd.textContent = has && a.dlyT ? String(a.dlyA - a.dlyT) : "-";
-    c.st.textContent = !has ? "-" : (CAL_STATUS[a.cal_state] ?? "-");
+    c.da.textContent = hasA ? String(a.dlyA) : "-";
+    c.dt.textContent = hasT ? String(a.dlyT) : "-";
+    c.dd.textContent = hasA && hasT ? String(a.dlyA - a.dlyT) : "-";
+    c.st.textContent = !hasT ? "-" : (CAL_STATUS[a.cal_state] ?? "-");
     c.st.className = "ro cst " + (a.cal_state === 2 ? "good" : a.cal_state === 3 ? "bad" : "");
   }
 }
@@ -620,7 +620,7 @@ function render() {
     const s = off ? ["OFFLINE", "off"] : a.dist == null ? ["NO FIX", "nofix"] : ["LIVE", "live"];
     a.st.textContent = s[0]; a.st.className = "st " + s[1];
     a.dv.textContent = a.live ? a.dist.toFixed(2) : "-";
-    a.meta.textContent = `${a.stamps.length} Hz, lost ${a.lost}, ok ${a.ok} / bad ${a.bad}` + (a.ip ? `, ${a.ip}` : "");
+    a.meta.textContent = `${a.stamps.length} Hz, lost ${a.lost}, ok ${a.ok} / bad ${a.bad}` + (a.ip ? `, tag ${a.ip}` : "");
     if (a.px.classList.contains("def")) anyDefault = true;
   }
   hintEl.style.display = anyDefault ? "block" : "none";
