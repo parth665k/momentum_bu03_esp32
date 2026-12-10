@@ -231,6 +231,138 @@ static void uwb_recover_radio(void)
     }
 }
 
+/*
+ * Link watchdog and radio health.
+ *
+ * uwb_recover_radio() only runs when the DW3000 reports nothing at all. When
+ * the anchor's radio goes bad it still reports TX done and RX timeouts, so it
+ * is never "stuck" in that sense while the link is dead. The watchdog instead
+ * asks: has a full exchange completed recently? If not, it first re-locks the
+ * PLL (light fix, keeps the configuration), and only if that does not bring
+ * the link back does it reset and reconfigure the chip.
+ *
+ * The anchor also checks its PLL lock flag and chip temperature once a second
+ * and re-locks the PLL before the link drops.
+ *
+ * Everything here runs between exchanges, never inside the RESP -> FINAL window.
+ */
+#define UWB_LINK_WD_MIN_MS 1000U
+#define UWB_LINK_WD_MAX_MS 8000U
+#define UWB_HEALTH_PERIOD_MS 1000U
+#define UWB_TEMP_RECAL_C 10.0f      /* re-cal PLL if chip temp moved this much */
+#define UWB_PLL_LOCK_FLAG 0x2U      /* PLL_STATUS_PLL_LOCK_FLAG_BIT_MASK */
+
+static uint32_t s_last_good_ms;               /* last completed exchange */
+static uint32_t s_wd_period_ms = UWB_LINK_WD_MIN_MS;
+static uint32_t s_err_since_good;             /* RX errors since last good exchange */
+static uint32_t s_last_err_status;            /* status_lo of the latest RX error */
+static uint32_t s_link_resets;
+static uint32_t s_soft_tries;                 /* PLL re-locks since last good exchange */
+static uint32_t s_last_health_ms;
+static float s_temp_at_cal = -1000.0f;
+static uint32_t s_pll_relocks;
+
+static void uwb_link_mark_good(void)
+{
+    s_last_good_ms = uwb_port_get_time_ms();
+    s_wd_period_ms = UWB_LINK_WD_MIN_MS;
+    s_err_since_good = 0;
+    s_soft_tries = 0;
+}
+
+static float uwb_read_temp_c(void)
+{
+    const uint16_t tv = dwt_readtempvbat();
+    return dwt_convertrawtemperature((uint8_t)(tv >> 8));
+}
+
+/* Re-calibrate and re-lock the PLL. Turns the transceiver off first. */
+static bool uwb_pll_relock(const char *why)
+{
+    dwt_forcetrxoff();
+    const bool ok = (dwt_pll_cal() == DWT_SUCCESS);
+    uwb_clear_events();
+    s_temp_at_cal = uwb_read_temp_c();
+    s_pll_relocks++;
+    ESP_LOGW(TAG, "PLL re-lock #%lu (%s): %s, pll_status=0x%04lX temp=%.1f C",
+             (unsigned long)s_pll_relocks, why, ok ? "ok" : "FAILED",
+             (unsigned long)dwt_readpllstatus(), (double)s_temp_at_cal);
+    return ok;
+}
+
+static void uwb_link_watchdog(void)
+{
+    const uint32_t now = uwb_port_get_time_ms();
+    if ((now - s_last_good_ms) < s_wd_period_ms) {
+        return;
+    }
+
+    s_link_resets++;
+    /* Safe to log: the link is already down, nothing is time critical. */
+    ESP_LOGW(TAG,
+             "link lost %lu ms: rx_err_since_good=%lu last_err_lo=0x%08lX "
+             "status_lo=0x%08lX status_hi=0x%08lX pll_status=0x%04lX temp=%.1f C",
+             (unsigned long)(now - s_last_good_ms),
+             (unsigned long)s_err_since_good,
+             (unsigned long)s_last_err_status,
+             (unsigned long)dwt_readsysstatuslo(),
+             (unsigned long)dwt_readsysstatushi(),
+             (unsigned long)dwt_readpllstatus(),
+             (double)uwb_read_temp_c());
+
+    /* Step 1: light fix, re-lock the PLL once and give it one period. */
+    if (s_soft_tries == 0U) {
+        s_soft_tries++;
+        (void)uwb_pll_relock("link lost");
+        s_last_good_ms = uwb_port_get_time_ms();
+        return;
+    }
+
+    /* Step 2: the re-lock did not bring the link back, reset and reconfigure. */
+    ESP_LOGW(TAG, "PLL re-lock did not help, full reinit #%lu", (unsigned long)s_link_resets);
+    dwt_forcetrxoff();
+    uwb_port_reset();
+    if (uwb_poc_driver_init() != ESP_OK ||
+        uwb_poc_apply_default_config() != ESP_OK) {
+        ESP_LOGE(TAG, "link reinit failed");
+    }
+    uwb_clear_events();
+    s_temp_at_cal = uwb_read_temp_c();
+    s_soft_tries = 0;
+
+    /* Back off if the peer is simply absent, so we do not reinit every second forever. */
+    s_last_good_ms = uwb_port_get_time_ms();
+    s_err_since_good = 0;
+    if (s_wd_period_ms < UWB_LINK_WD_MAX_MS) {
+        s_wd_period_ms *= 2U;
+    }
+}
+
+/* Anchor only: catch a PLL problem before the link drops. */
+static void uwb_health_check(void)
+{
+    const uint32_t now = uwb_port_get_time_ms();
+    if ((now - s_last_health_ms) < UWB_HEALTH_PERIOD_MS) {
+        return;
+    }
+    s_last_health_ms = now;
+
+    const float temp = uwb_read_temp_c();
+    if (s_temp_at_cal < -999.0f) {
+        s_temp_at_cal = temp;   /* first reading after boot */
+    }
+
+    if ((dwt_readpllstatus() & UWB_PLL_LOCK_FLAG) == 0U) {
+        (void)uwb_pll_relock("lock flag clear");
+        return;
+    }
+
+    const float dt = temp - s_temp_at_cal;
+    if (dt > UWB_TEMP_RECAL_C || dt < -UWB_TEMP_RECAL_C) {
+        (void)uwb_pll_relock("temperature drift");
+    }
+}
+
 static bool uwb_send_frame(uint8_t *frame,
                            uint16_t payload_len,
                            uint8_t tx_mode)
@@ -304,6 +436,8 @@ static bool uwb_wait_for_rx(uint32_t *status_out)
         uwb_poc_diag_inc_rx_timeout();
     } else {
         uwb_poc_diag_inc_rx_error();
+        s_last_err_status = status;
+        s_err_since_good++;
     }
 
     dwt_writesysstatuslo(status & (SYS_STATUS_ALL_RX_TO | SYS_STATUS_ALL_RX_ERR));
@@ -398,6 +532,7 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, *seq)) {
     }
 
     uwb_poc_diag_init_event(UWB_INIT_EV_FINAL_OK, tag_id);
+    uwb_link_mark_good();
     (*seq)++;
 
     /* Exchange is finished: now it is safe to change the delay (and touch flash). */
@@ -526,6 +661,7 @@ static void uwb_tag_step(void)
              UWB_POC_DEFAULT_NODE_ID,
              anchor_id,
              distance_m);
+    uwb_link_mark_good();
     uwb_poc_ranging_set_latest(distance_m, true, anchor_id);
 }
 
@@ -539,9 +675,11 @@ static void uwb_poc_ranging_task(void *arg)
     while (!s_ranging_stop_requested) {
         if (s_ranging_role == UWB_ROLE_ANCHOR) {
             uwb_anchor_step(&seq);
+            uwb_health_check();
         } else {
             uwb_tag_step();
         }
+        uwb_link_watchdog();
     }
 
     dwt_forcetrxoff();
@@ -570,6 +708,9 @@ esp_err_t uwb_poc_ranging_start(uwb_role_t role)
 
     s_ranging_role = role;
     s_last_anchor_id = (role == UWB_ROLE_ANCHOR) ? UWB_POC_DEFAULT_NODE_ID : 0U;
+    uwb_link_mark_good();
+    s_link_resets = 0;
+    s_last_health_ms = 0;
     s_ranging_stop_requested = false;
 
     /* Core 1: Wi-Fi runs on core 0, keep it away from the UWB timing. */
