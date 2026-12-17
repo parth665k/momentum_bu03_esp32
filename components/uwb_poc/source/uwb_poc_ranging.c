@@ -565,7 +565,7 @@ esp_err_t uwb_poc_ranging_start(uwb_role_t role)
                                                 NULL,
                                                 UWB_POC_RANGING_TASK_PRIORITY,
                                                 &s_ranging_task_handle,
-                                                1);
+                                                UWB_POC_RANGING_TASK_CORE);
     if (created != pdPASS) {
         s_ranging_task_handle = NULL;
         return ESP_ERR_NO_MEM;

@@ -26,6 +26,16 @@
 #define UWB_POC_PIN_RST  27
 #define UWB_POC_PIN_IRQ  34
 
+#elif defined(CONFIG_IDF_TARGET_ESP32C3)
+
+/* ESP32-C3 SuperMini - avoid GPIO2/8/9 (strapping) and 18/19 (USB) */
+#define UWB_POC_PIN_MOSI 6
+#define UWB_POC_PIN_MISO 5
+#define UWB_POC_PIN_SCLK 4
+#define UWB_POC_PIN_CS   7
+#define UWB_POC_PIN_RST  10
+#define UWB_POC_PIN_IRQ  3
+
 #else
 #error "Unsupported ESP-IDF target for UWB POC"
 #endif
@@ -42,4 +52,9 @@
 
 #define UWB_POC_RANGING_TASK_STACK_BYTES 4096
 #define UWB_POC_RANGING_TASK_PRIORITY 5
+#if CONFIG_FREERTOS_UNICORE
+#define UWB_POC_RANGING_TASK_CORE 0
+#else
+#define UWB_POC_RANGING_TASK_CORE 1
+#endif
 #define UWB_POC_DIAG_PRINT_PERIOD_MS 1000

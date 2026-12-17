@@ -24,7 +24,11 @@ static const char *TAG = "UWB_REPORT";
 #define REPORT_QUEUE_LEN 32
 #define REPORT_TASK_STACK_BYTES 4096
 #define REPORT_TASK_PRIORITY 3 /* below the ranging task (5) */
+#if CONFIG_FREERTOS_UNICORE
+#define REPORT_TASK_CORE 0
+#else
 #define REPORT_TASK_CORE 0     /* Wi-Fi lives on core 0, ranging is pinned to core 1 */
+#endif
 #define CMD_TASK_STACK_BYTES 4096
 #define CMD_TASK_PRIORITY 2
 
