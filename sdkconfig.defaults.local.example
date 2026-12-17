@@ -1,0 +1,4 @@
+# Copy to sdkconfig.defaults.local (ignored by git) and fill in. These become the
+# menuconfig defaults whenever sdkconfig is generated, e.g. after "idf.py set-target".
+CONFIG_UWB_REPORT_WIFI_SSID="your-network-name"
+CONFIG_UWB_REPORT_WIFI_PASSWORD="your-password"

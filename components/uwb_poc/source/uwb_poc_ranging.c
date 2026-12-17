@@ -22,13 +22,18 @@ static TaskHandle_t s_ranging_task_handle;
 static volatile bool s_ranging_stop_requested;
 static uwb_role_t s_ranging_role = UWB_ROLE_TAG;
 
+/* Anchor id of the exchange (tag: taken from the last POLL, anchor: own id).
+ * 0 = no anchor heard yet. Written by the ranging task only. */
+static uint16_t s_last_anchor_id;
+
 #define UWB_FRAME_MAGIC0 0x4DU
 #define UWB_FRAME_MAGIC1 0x55U
 #define UWB_FRAME_TYPE_POLL 0x01U
 #define UWB_FRAME_TYPE_RESP 0x02U
 #define UWB_FRAME_TYPE_FINAL 0x03U
 #define UWB_FRAME_HEADER_LEN 8U
-#define UWB_FRAME_FINAL_LEN 20U
+#define UWB_FRAME_RESP_LEN 11U
+#define UWB_FRAME_FINAL_LEN 22U
 #define UWB_FRAME_IDX_MAGIC0 0U
 #define UWB_FRAME_IDX_MAGIC1 1U
 #define UWB_FRAME_IDX_TYPE 2U
@@ -38,11 +43,14 @@ static uwb_role_t s_ranging_role = UWB_ROLE_TAG;
 #define UWB_FRAME_IDX_POLL_TX_TS 8U
 #define UWB_FRAME_IDX_RESP_RX_TS 12U
 #define UWB_FRAME_IDX_FINAL_TX_TS 16U
+#define UWB_FRAME_IDX_CMD_DLY 8U    /* RESP: delay the anchor should use */
+#define UWB_FRAME_IDX_CMD_FLAGS 10U /* RESP: UWB_CAL_FLAG_* */
+#define UWB_FRAME_IDX_INIT_DLY 20U  /* FINAL: delay the anchor used for this exchange */
 #define UWB_RANGE_STALE_MS 200U
 
 #define UWB_RX_TIMEOUT_UUS 10000U
 #define UWB_RX_AFTER_TX_DELAY_UUS 150U
-#define UWB_TAG_FINAL_DELAY_US 5000U
+#define UWB_ANCHOR_FINAL_DELAY_US 5000U
 #define UWB_RANGE_WAIT_MAX_MS 50U
 #define UWB_SPEED_OF_LIGHT_MPS 299702547.0
 
@@ -132,13 +140,13 @@ static uint64_t uwb_get_rx_timestamp_u64(void)
     return value;
 }
 
-static void uwb_poc_ranging_set_latest(float distance_m, bool valid, uint16_t tag_id)
+static void uwb_poc_ranging_set_latest(float distance_m, bool valid, uint16_t anchor_id)
 {
     uwb_range_t snapshot;
 
     uwb_poc_range_lock();
-    s_latest_range.anchor_id = UWB_POC_DEFAULT_NODE_ID;
-    s_latest_range.tag_id = tag_id;
+    s_latest_range.anchor_id = anchor_id;
+    s_latest_range.tag_id = UWB_POC_DEFAULT_NODE_ID;
     s_latest_range.distance_m = distance_m;
     s_latest_range.timestamp_ms = uwb_port_get_time_ms();
     s_latest_range.valid = valid;
@@ -155,7 +163,7 @@ static void uwb_poc_ranging_set_latest(float distance_m, bool valid, uint16_t ta
 
 static void uwb_poc_ranging_set_invalid(void)
 {
-    uwb_poc_ranging_set_latest(0.0f, false, 0);
+    uwb_poc_ranging_set_latest(0.0f, false, s_last_anchor_id);
 }
 
 static void uwb_clear_events(void)
@@ -220,6 +228,138 @@ static void uwb_recover_radio(void)
             ESP_LOGE(TAG, "reinit failed");
         }
         s_stuck_count = 0;
+    }
+}
+
+/*
+ * Link watchdog and radio health.
+ *
+ * uwb_recover_radio() only runs when the DW3000 reports nothing at all. When
+ * the anchor's radio goes bad it still reports TX done and RX timeouts, so it
+ * is never "stuck" in that sense while the link is dead. The watchdog instead
+ * asks: has a full exchange completed recently? If not, it first re-locks the
+ * PLL (light fix, keeps the configuration), and only if that does not bring
+ * the link back does it reset and reconfigure the chip.
+ *
+ * The anchor also checks its PLL lock flag and chip temperature once a second
+ * and re-locks the PLL before the link drops.
+ *
+ * Everything here runs between exchanges, never inside the RESP -> FINAL window.
+ */
+#define UWB_LINK_WD_MIN_MS 1000U
+#define UWB_LINK_WD_MAX_MS 8000U
+#define UWB_HEALTH_PERIOD_MS 1000U
+#define UWB_TEMP_RECAL_C 10.0f      /* re-cal PLL if chip temp moved this much */
+#define UWB_PLL_LOCK_FLAG 0x2U      /* PLL_STATUS_PLL_LOCK_FLAG_BIT_MASK */
+
+static uint32_t s_last_good_ms;               /* last completed exchange */
+static uint32_t s_wd_period_ms = UWB_LINK_WD_MIN_MS;
+static uint32_t s_err_since_good;             /* RX errors since last good exchange */
+static uint32_t s_last_err_status;            /* status_lo of the latest RX error */
+static uint32_t s_link_resets;
+static uint32_t s_soft_tries;                 /* PLL re-locks since last good exchange */
+static uint32_t s_last_health_ms;
+static float s_temp_at_cal = -1000.0f;
+static uint32_t s_pll_relocks;
+
+static void uwb_link_mark_good(void)
+{
+    s_last_good_ms = uwb_port_get_time_ms();
+    s_wd_period_ms = UWB_LINK_WD_MIN_MS;
+    s_err_since_good = 0;
+    s_soft_tries = 0;
+}
+
+static float uwb_read_temp_c(void)
+{
+    const uint16_t tv = dwt_readtempvbat();
+    return dwt_convertrawtemperature((uint8_t)(tv >> 8));
+}
+
+/* Re-calibrate and re-lock the PLL. Turns the transceiver off first. */
+static bool uwb_pll_relock(const char *why)
+{
+    dwt_forcetrxoff();
+    const bool ok = (dwt_pll_cal() == DWT_SUCCESS);
+    uwb_clear_events();
+    s_temp_at_cal = uwb_read_temp_c();
+    s_pll_relocks++;
+    ESP_LOGW(TAG, "PLL re-lock #%lu (%s): %s, pll_status=0x%04lX temp=%.1f C",
+             (unsigned long)s_pll_relocks, why, ok ? "ok" : "FAILED",
+             (unsigned long)dwt_readpllstatus(), (double)s_temp_at_cal);
+    return ok;
+}
+
+static void uwb_link_watchdog(void)
+{
+    const uint32_t now = uwb_port_get_time_ms();
+    if ((now - s_last_good_ms) < s_wd_period_ms) {
+        return;
+    }
+
+    s_link_resets++;
+    /* Safe to log: the link is already down, nothing is time critical. */
+    ESP_LOGW(TAG,
+             "link lost %lu ms: rx_err_since_good=%lu last_err_lo=0x%08lX "
+             "status_lo=0x%08lX status_hi=0x%08lX pll_status=0x%04lX temp=%.1f C",
+             (unsigned long)(now - s_last_good_ms),
+             (unsigned long)s_err_since_good,
+             (unsigned long)s_last_err_status,
+             (unsigned long)dwt_readsysstatuslo(),
+             (unsigned long)dwt_readsysstatushi(),
+             (unsigned long)dwt_readpllstatus(),
+             (double)uwb_read_temp_c());
+
+    /* Step 1: light fix, re-lock the PLL once and give it one period. */
+    if (s_soft_tries == 0U) {
+        s_soft_tries++;
+        (void)uwb_pll_relock("link lost");
+        s_last_good_ms = uwb_port_get_time_ms();
+        return;
+    }
+
+    /* Step 2: the re-lock did not bring the link back, reset and reconfigure. */
+    ESP_LOGW(TAG, "PLL re-lock did not help, full reinit #%lu", (unsigned long)s_link_resets);
+    dwt_forcetrxoff();
+    uwb_port_reset();
+    if (uwb_poc_driver_init() != ESP_OK ||
+        uwb_poc_apply_default_config() != ESP_OK) {
+        ESP_LOGE(TAG, "link reinit failed");
+    }
+    uwb_clear_events();
+    s_temp_at_cal = uwb_read_temp_c();
+    s_soft_tries = 0;
+
+    /* Back off if the peer is simply absent, so we do not reinit every second forever. */
+    s_last_good_ms = uwb_port_get_time_ms();
+    s_err_since_good = 0;
+    if (s_wd_period_ms < UWB_LINK_WD_MAX_MS) {
+        s_wd_period_ms *= 2U;
+    }
+}
+
+/* Anchor only: catch a PLL problem before the link drops. */
+static void uwb_health_check(void)
+{
+    const uint32_t now = uwb_port_get_time_ms();
+    if ((now - s_last_health_ms) < UWB_HEALTH_PERIOD_MS) {
+        return;
+    }
+    s_last_health_ms = now;
+
+    const float temp = uwb_read_temp_c();
+    if (s_temp_at_cal < -999.0f) {
+        s_temp_at_cal = temp;   /* first reading after boot */
+    }
+
+    if ((dwt_readpllstatus() & UWB_PLL_LOCK_FLAG) == 0U) {
+        (void)uwb_pll_relock("lock flag clear");
+        return;
+    }
+
+    const float dt = temp - s_temp_at_cal;
+    if (dt > UWB_TEMP_RECAL_C || dt < -UWB_TEMP_RECAL_C) {
+        (void)uwb_pll_relock("temperature drift");
     }
 }
 
@@ -296,25 +436,31 @@ static bool uwb_wait_for_rx(uint32_t *status_out)
         uwb_poc_diag_inc_rx_timeout();
     } else {
         uwb_poc_diag_inc_rx_error();
+        s_last_err_status = status;
+        s_err_since_good++;
     }
 
     dwt_writesysstatuslo(status & (SYS_STATUS_ALL_RX_TO | SYS_STATUS_ALL_RX_ERR));
     return false;
 }
 
-static void uwb_tag_step(uint8_t *seq)
+/*
+ * Initiator (anchor): sends Poll, receives Resp, sends a delayed Final with its
+ * three timestamps. The distance is computed by the tag, not here.
+ */
+static void uwb_anchor_step(uint8_t *seq)
 {
     uint8_t poll[UWB_FRAME_HEADER_LEN] = {0};
-    uint8_t resp[UWB_FRAME_HEADER_LEN] = {0};
+    uint8_t resp[UWB_FRAME_RESP_LEN] = {0};
     uint8_t final[UWB_FRAME_FINAL_LEN] = {0};
 
     uwb_frame_init(poll,
                    UWB_FRAME_TYPE_POLL,
                    *seq,
-                   UWB_POC_DEFAULT_NODE_ID,
-                   0);
+                   0,
+                   UWB_POC_DEFAULT_NODE_ID);
 
-    uwb_poc_diag_tag_event(UWB_TAG_EV_POLL, 0);
+    uwb_poc_diag_init_event(UWB_INIT_EV_POLL, 0);
     uwb_clear_events();
     dwt_setrxaftertxdelay(UWB_RX_AFTER_TX_DELAY_UUS);
     dwt_setrxtimeout(UWB_RX_TIMEOUT_UUS);
@@ -346,23 +492,27 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, *seq)) {
              resp[4], resp[5], resp[6], resp[7]);
 
     uwb_poc_diag_inc_rx_error();
-    uwb_poc_diag_tag_event(UWB_TAG_EV_RESP_BAD, 0);
+    uwb_poc_diag_init_event(UWB_INIT_EV_RESP_BAD, 0);
     uwb_poc_ranging_set_invalid();
     return;
 }
 
-    const uint16_t anchor_id = uwb_frame_get_u16(resp, UWB_FRAME_IDX_ANCHOR_ID);
+    const uint16_t tag_id = uwb_frame_get_u16(resp, UWB_FRAME_IDX_TAG_ID);
+    const uint16_t cmd_dly = uwb_frame_get_u16(resp, UWB_FRAME_IDX_CMD_DLY);
+    const uint8_t cmd_flags = resp[UWB_FRAME_IDX_CMD_FLAGS];
+    const uint16_t my_dly = uwb_poc_cal_delay(); /* delay used for this whole exchange */
     /* DX_TIME is bits 39:8 of the 40-bit clock, which is the same unit as US_TO_DTU(). Shift first, then add. */
-    const uint32_t final_tx_time = (uint32_t)(resp_rx_ts_40 >> 8) + US_TO_DTU(UWB_TAG_FINAL_DELAY_US);
-    const uint32_t final_tx_ts = (uint32_t)((((uint64_t)(final_tx_time & 0xFFFFFFFEUL)) << 8) + UWB_POC_TX_ANT_DLY);
+    const uint32_t final_tx_time = (uint32_t)(resp_rx_ts_40 >> 8) + US_TO_DTU(UWB_ANCHOR_FINAL_DELAY_US);
+    const uint32_t final_tx_ts = (uint32_t)((((uint64_t)(final_tx_time & 0xFFFFFFFEUL)) << 8) + my_dly);
     uwb_frame_init(final,
                    UWB_FRAME_TYPE_FINAL,
                    *seq,
-                   UWB_POC_DEFAULT_NODE_ID,
-                   anchor_id);
+                   tag_id,
+                   UWB_POC_DEFAULT_NODE_ID);
     uwb_frame_put_u32(final, UWB_FRAME_IDX_POLL_TX_TS, poll_tx_ts);
     uwb_frame_put_u32(final, UWB_FRAME_IDX_RESP_RX_TS, resp_rx_ts);
     uwb_frame_put_u32(final, UWB_FRAME_IDX_FINAL_TX_TS, final_tx_ts);
+    uwb_frame_put_u16(final, UWB_FRAME_IDX_INIT_DLY, my_dly);
 
     uwb_clear_events();
     dwt_setdelayedtrxtime(final_tx_time);
@@ -374,22 +524,30 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, *seq)) {
         ESP_LOGW(TAG, "FINAL late: target=0x%08lX now=0x%08lX",
                  (unsigned long)final_tx_time,
                  (unsigned long)dwt_readsystimestamphi32());
-        uwb_poc_diag_tag_event(UWB_TAG_EV_FINAL_LATE, anchor_id);
+        uwb_poc_diag_init_event(UWB_INIT_EV_FINAL_LATE, tag_id);
         uwb_poc_ranging_set_invalid();
         (*seq)++;
         vTaskDelay(pdMS_TO_TICKS(20));
         return;
     }
 
-    uwb_poc_diag_tag_event(UWB_TAG_EV_FINAL_OK, anchor_id);
+    uwb_poc_diag_init_event(UWB_INIT_EV_FINAL_OK, tag_id);
+    uwb_link_mark_good();
     (*seq)++;
+
+    /* Exchange is finished: now it is safe to change the delay (and touch flash). */
+    uwb_poc_cal_follower_on_resp(cmd_dly, cmd_flags);
     vTaskDelay(pdMS_TO_TICKS(20));
 }
 
-static void uwb_anchor_step(void)
+/*
+ * Responder (tag): receives Poll, answers with Resp, receives Final, computes
+ * the distance and runs the delay-calibration controller.
+ */
+static void uwb_tag_step(void)
 {
     uint8_t poll[UWB_FRAME_HEADER_LEN] = {0};
-    uint8_t resp[UWB_FRAME_HEADER_LEN] = {0};
+    uint8_t resp[UWB_FRAME_RESP_LEN] = {0};
     uint8_t final[UWB_FRAME_FINAL_LEN] = {0};
 
     uwb_clear_events();
@@ -421,13 +579,21 @@ static void uwb_anchor_step(void)
     }
 
     const uint8_t seq = poll[UWB_FRAME_IDX_SEQ];
-    const uint16_t tag_id = uwb_frame_get_u16(poll, UWB_FRAME_IDX_TAG_ID);
+    const uint16_t anchor_id = uwb_frame_get_u16(poll, UWB_FRAME_IDX_ANCHOR_ID);
+    s_last_anchor_id = anchor_id;
 
     uwb_frame_init(resp,
                    UWB_FRAME_TYPE_RESP,
                    seq,
-                   tag_id,
-                   UWB_POC_DEFAULT_NODE_ID);
+                   UWB_POC_DEFAULT_NODE_ID,
+                   anchor_id);
+    {
+        uint16_t cmd_dly = 0;
+        uint8_t cmd_flags = 0;
+        uwb_poc_cal_resp_fields(&cmd_dly, &cmd_flags);
+        uwb_frame_put_u16(resp, UWB_FRAME_IDX_CMD_DLY, cmd_dly);
+        resp[UWB_FRAME_IDX_CMD_FLAGS] = cmd_flags;
+    }
 
     uwb_clear_events();
     dwt_setrxaftertxdelay(UWB_RX_AFTER_TX_DELAY_UUS);
@@ -465,6 +631,7 @@ static void uwb_anchor_step(void)
     const uint32_t poll_tx_ts = uwb_frame_get_u32(final, UWB_FRAME_IDX_POLL_TX_TS);
     const uint32_t resp_rx_ts = uwb_frame_get_u32(final, UWB_FRAME_IDX_RESP_RX_TS);
     const uint32_t final_tx_ts = uwb_frame_get_u32(final, UWB_FRAME_IDX_FINAL_TX_TS);
+    const uint16_t peer_dly = uwb_frame_get_u16(final, UWB_FRAME_IDX_INIT_DLY);
 
     const double ra = (double)(uint32_t)(resp_rx_ts - poll_tx_ts);
     const double rb = (double)(uint32_t)(final_rx_ts - resp_tx_ts);
@@ -473,12 +640,16 @@ static void uwb_anchor_step(void)
     const double denominator = ra + rb + da + db;
 
     if (denominator <= 0.0) {
+        uwb_poc_cal_controller_update(false, 0.0f, peer_dly);
         uwb_poc_ranging_set_invalid();
         return;
     }
 
     const double tof_dtu = ((ra * rb) - (da * db)) / denominator;
     const float distance_m = (float)(tof_dtu * DWT_TIME_UNITS * UWB_SPEED_OF_LIGHT_MPS);
+
+    /* Calibration needs the raw value even when a wrong delay makes it slightly negative. */
+    uwb_poc_cal_controller_update(distance_m > -20.0f && distance_m <= 200.0f, distance_m, peer_dly);
 
     if (distance_m < 0.0f || distance_m > 200.0f) {
         ESP_LOGW(TAG, "invalid range %.2f m", distance_m);
@@ -487,10 +658,11 @@ static void uwb_anchor_step(void)
     }
 
     ESP_LOGI(TAG, "range tag=%u anchor=%u distance=%.2f m",
-             tag_id,
              UWB_POC_DEFAULT_NODE_ID,
+             anchor_id,
              distance_m);
-    uwb_poc_ranging_set_latest(distance_m, true, tag_id);
+    uwb_link_mark_good();
+    uwb_poc_ranging_set_latest(distance_m, true, anchor_id);
 }
 
 static void uwb_poc_ranging_task(void *arg)
@@ -501,11 +673,13 @@ static void uwb_poc_ranging_task(void *arg)
 
     uint8_t seq = 0;
     while (!s_ranging_stop_requested) {
-        if (s_ranging_role == UWB_ROLE_TAG) {
-            uwb_tag_step(&seq);
+        if (s_ranging_role == UWB_ROLE_ANCHOR) {
+            uwb_anchor_step(&seq);
+            uwb_health_check();
         } else {
-            uwb_anchor_step();
+            uwb_tag_step();
         }
+        uwb_link_watchdog();
     }
 
     dwt_forcetrxoff();
@@ -533,6 +707,10 @@ esp_err_t uwb_poc_ranging_start(uwb_role_t role)
     }
 
     s_ranging_role = role;
+    s_last_anchor_id = (role == UWB_ROLE_ANCHOR) ? UWB_POC_DEFAULT_NODE_ID : 0U;
+    uwb_link_mark_good();
+    s_link_resets = 0;
+    s_last_health_ms = 0;
     s_ranging_stop_requested = false;
 
     /* Core 1: Wi-Fi runs on core 0, keep it away from the UWB timing. */

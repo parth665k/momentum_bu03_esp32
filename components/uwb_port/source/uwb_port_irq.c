@@ -9,9 +9,9 @@
 static const char *TAG = "UWB_PORT_IRQ";
 
 /*
- * BU03 pin 22 is DW3000 GPIO8/IRQ. The BU03 specification says the IRQ
- * output is active-high by default, so use a rising-edge ESP32 interrupt.
- * GPIO34 is input-only and has no internal pull-up/down; leave pulls disabled.
+ * BU03 pin 22 is DW3000 GPIO8/IRQ.
+ * The IRQ output is active-high by default, so use a rising-edge interrupt.
+ * Internal pull-up and pull-down resistors are disabled.
  */
 static SemaphoreHandle_t s_irq_semaphore;
 static bool s_irq_initialized;
