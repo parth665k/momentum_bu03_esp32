@@ -46,13 +46,36 @@
 
 #define UWB_POC_SPI_CLOCK_HZ (8 * 1000 * 1000)
 
-/* menuconfig -> UWB POC. Anchors must be 1, 2, ... */
-#define UWB_POC_DEFAULT_NODE_ID CONFIG_UWB_POC_NODE_ID
-#define UWB_POC_ANCHOR_COUNT CONFIG_UWB_POC_ANCHOR_COUNT
+/*
+ * Pick what THIS board is. This is the only line to change between builds.
+ * Role and node id are derived from it.
+ */
+#define UWB_NODE_TAG     0
+#define UWB_NODE_ANCHOR1 1
+#define UWB_NODE_ANCHOR2 2
+
+#define UWB_POC_NODE UWB_NODE_TAG  /* change this to UWB_NODE_ANCHOR1 or UWB_NODE_ANCHOR2 for anchors */
+
+#if UWB_POC_NODE == UWB_NODE_TAG
+#define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG
+#define UWB_POC_DEFAULT_NODE_ID 1   /* tag id; anchors are addressed by their own id */
+#define UWB_POC_NODE_NAME "TAG"
+#elif UWB_POC_NODE == UWB_NODE_ANCHOR1
+#define UWB_POC_DEFAULT_ROLE UWB_ROLE_ANCHOR
+#define UWB_POC_DEFAULT_NODE_ID 1
+#define UWB_POC_NODE_NAME "ANCHOR1"
+#elif UWB_POC_NODE == UWB_NODE_ANCHOR2
+#define UWB_POC_DEFAULT_ROLE UWB_ROLE_ANCHOR
+#define UWB_POC_DEFAULT_NODE_ID 2
+#define UWB_POC_NODE_NAME "ANCHOR2"
+#else
+#error "UWB_POC_NODE must be UWB_NODE_TAG, UWB_NODE_ANCHOR1 or UWB_NODE_ANCHOR2"
+#endif
+
+#define UWB_POC_ANCHOR_COUNT 2      /* the tag ranges anchors 1..2 in turn */
 #define UWB_POC_MAX_ANCHORS 8
 #define UWB_POC_CAL_ANCHOR_ID 1       /* this anchor is calibrated together with the tag */
 #define UWB_POC_TAG_SLOT_GAP_MS 20
-#define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG
 #define UWB_POC_DEFAULT_CHANNEL 5
 #define UWB_POC_DEFAULT_DATA_RATE 6800
 

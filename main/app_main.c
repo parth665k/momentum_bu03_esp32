@@ -12,7 +12,7 @@ static const char *TAG = "MOMENTUM_UWB_APP";
 
 void app_main(void)
 {
-    ESP_LOGI(TAG, "Momentum BU03 ESP32 POC boot");
+    ESP_LOGI(TAG, "Momentum BU03 ESP32 POC boot: %s (id %d)", UWB_POC_NODE_NAME, UWB_POC_DEFAULT_NODE_ID);
 
     esp_err_t ret = uwb_poc_init();
     if (ret != ESP_OK) {

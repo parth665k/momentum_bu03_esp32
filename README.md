@@ -147,22 +147,25 @@ The remaining settings are under **UWB report (Wi-Fi to dashboard)** in
 ## Anchors (ESP32-C3 SuperMini)
 
 Pins: MOSI 6, MISO 5, SCLK 4, CSN 7, RSTN 10, IRQ 3. Build with
-`idf.py set-target esp32c3`, then in `idf.py menuconfig` -> **UWB POC** give each
-anchor its own **Node id** (1, 2). The tag build uses **Number of anchors**.
+`idf.py set-target esp32c3`, then pick the node in `uwb_poc_config.h` (see below).
 
 ## Role selection
 
-Flash one board as **tag** and the other as **anchor**. Set the role in:
+Flash one board as **tag** and the others as **anchors**. Set what the board is
+in:
 
 ```text
 components/uwb_poc/include/uwb_poc_config.h
 ```
 
 ```c
-#define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG      // or UWB_ROLE_ANCHOR
+#define UWB_POC_NODE UWB_NODE_TAG      // or UWB_NODE_ANCHOR1, UWB_NODE_ANCHOR2
 ```
 
-Build and flash once per board, changing the role between builds. Both boards
+Role and node id follow from that one line (tag id 1, anchors 1 and 2). The tag
+ranges two anchors.
+
+Build and flash once per board, changing `UWB_POC_NODE` between builds. Both boards
 must use the same PHY settings (the defaults below). Only the **tag** joins
 Wi-Fi.
 
