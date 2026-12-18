@@ -1,14 +1,16 @@
 /*
  * Live antenna-delay calibration.
  *
- * The anchor knows the true distance (typed on the dashboard) and compares it
- * with its own measured mean. It moves its own antenna delay and the tag's by
- * the same total amount, keeping the two values as close to each other as
- * possible, until the error is inside a small dead band. The tag's new value
- * travels inside the RESP frame; the tag reports the delay it actually used
- * inside every FINAL frame, and the anchor ignores samples until the two agree.
+ * The tag is the controller: it computes the distance and holds the dashboard
+ * link. It knows the true distance (typed on the dashboard) and compares it
+ * with its own measured mean. It moves its own antenna delay and the anchor's
+ * by the same total amount, keeping the two values as close to each other as
+ * possible, until the error is inside a small dead band. The anchor (the
+ * follower, which sends Poll and Final) gets its new value inside the RESP
+ * frame; it reports the delay it actually used inside every FINAL frame, and
+ * the tag ignores samples until the two agree.
  *
- * Model (DS-TWR): measured distance = true distance - K * (anchor_dly + tag_dly),
+ * Model (DS-TWR): measured distance = true distance - K * (anchor_dly + peer_dly),
  * with K = c * DWT_TIME_UNITS (about 4.69 mm per unit). Only the SUM of the two
  * delays changes the distance, so the split between the nodes is free and is
  * used to keep them equal.
@@ -41,21 +43,33 @@ static volatile uint16_t s_dly = UWB_POC_TX_ANT_DLY;
 static bool s_loaded;
 static uint16_t s_saved_dly; /* value in NVS, 0 = none */
 
-/* Set from the report task (UDP command), read by the ranging task. */
-static volatile bool s_active;
-static volatile float s_target_m;
-static volatile uint32_t s_gen;
+/* One calibration slot per anchor (index = anchor id - 1). */
+typedef struct {
+    /* Set from the report task (UDP command), read by the ranging task. */
+    volatile bool active;
+    volatile float target_m;
+    volatile uint32_t gen;
+    /* Written by the ranging task only. */
+    volatile uint8_t state; /* 0 idle, 1 tuning, 2 locked, 3 limit */
+    volatile float avg_m;   /* valid once has_avg is set */
+    volatile bool has_avg;
+    volatile uint16_t peer_reported;
+    uint32_t seen_gen;
+    uint16_t peer_cmd;
+    bool cmd_valid;
+    double sum;
+    uint32_t n;
+} cal_slot_t;
 
-/* Ranging task only (anchor). */
-static volatile uint8_t s_state;   /* 0 idle, 1 tuning, 2 locked, 3 limit */
-static volatile float s_avg_m = -1.0f;
-static uint32_t s_seen_gen;
-static bool s_peer_known;
-static volatile uint16_t s_peer_reported;
-static uint16_t s_peer_cmd;
-static bool s_cmd_valid;
-static double s_sum;
-static uint32_t s_n;
+static cal_slot_t s_slot[UWB_POC_MAX_ANCHORS];
+
+static cal_slot_t *slot_for(uint16_t anchor_id)
+{
+    if (anchor_id < 1U || anchor_id > UWB_POC_MAX_ANCHORS) {
+        return NULL;
+    }
+    return &s_slot[anchor_id - 1U];
+}
 
 static uint16_t clamp_dly(int32_t v)
 {
@@ -129,9 +143,9 @@ static void save_own(void)
     nvs_close(h);
 }
 
-/* ---- tag side ---- */
+/* ---- follower side (anchor) ---- */
 
-void uwb_poc_cal_tag_on_resp(uint16_t cmd_dly, uint8_t flags)
+void uwb_poc_cal_follower_on_resp(uint16_t cmd_dly, uint8_t flags)
 {
     if ((flags & UWB_CAL_FLAG_APPLY) == 0U) {
         return;
@@ -139,117 +153,159 @@ void uwb_poc_cal_tag_on_resp(uint16_t cmd_dly, uint8_t flags)
     const uint16_t d = clamp_dly(cmd_dly);
     if (d != s_dly) {
         set_radio_delay(d);
-        ESP_LOGI(TAG, "tag delay now %u", (unsigned)d);
+        ESP_LOGI(TAG, "anchor delay now %u", (unsigned)d);
     }
     if ((flags & UWB_CAL_FLAG_SAVE) != 0U && d == s_dly) {
         save_own();
     }
 }
 
-/* ---- anchor side ---- */
+/* ---- controller side (tag) ---- */
 
-void uwb_poc_cal_resp_fields(uint16_t *cmd_dly, uint8_t *flags)
+void uwb_poc_cal_resp_fields(uint16_t anchor_id, uint16_t *cmd_dly, uint8_t *flags)
 {
-    *cmd_dly = s_peer_cmd;
-    *flags = (uint8_t)((s_cmd_valid ? UWB_CAL_FLAG_APPLY : 0U) |
-                       (s_state == 2U ? UWB_CAL_FLAG_SAVE : 0U));
+    const cal_slot_t *c = slot_for(anchor_id);
+    *cmd_dly = 0;
+    *flags = 0;
+    if (c == NULL || !c->cmd_valid) {
+        return;
+    }
+    *cmd_dly = c->peer_cmd;
+    *flags = (uint8_t)(UWB_CAL_FLAG_APPLY | (c->state == 2U ? UWB_CAL_FLAG_SAVE : 0U));
 }
 
-void uwb_poc_cal_anchor_update(bool valid, float dist_m, uint16_t tag_dly)
+void uwb_poc_cal_controller_update(uint16_t anchor_id, bool valid, float dist_m, uint16_t peer_dly)
 {
-    if (!s_peer_known) {
-        s_peer_known = true;
-        s_peer_cmd = tag_dly;
-    }
-    s_peer_reported = tag_dly;
-
-    if (s_gen != s_seen_gen) {  /* new target from the dashboard */
-        s_seen_gen = s_gen;
-        s_sum = 0.0;
-        s_n = 0;
-        s_state = s_active ? 1U : 0U;
-    }
-
-    if (!s_active || !valid) {
+    cal_slot_t *c = slot_for(anchor_id);
+    if (c == NULL) {
         return;
     }
-    if (tag_dly != s_peer_cmd) {
-        return; /* tag has not adopted the new value yet */
+    /* With the tag's delay shared, only anchor UWB_POC_CAL_ANCHOR_ID may move it. */
+    const bool tune_tag = (anchor_id == UWB_POC_CAL_ANCHOR_ID);
+
+    c->peer_reported = peer_dly;
+
+    if (c->gen != c->seen_gen) {  /* new target or stop from the dashboard */
+        c->seen_gen = c->gen;
+        c->sum = 0.0;
+        c->n = 0;
+        c->has_avg = false;
+        c->cmd_valid = false;
+        c->state = c->active ? 1U : 0U;
     }
 
-    s_sum += (double)dist_m;
-    if (++s_n < CAL_BATCH) {
+    if (!c->cmd_valid) {
+        c->peer_cmd = peer_dly; /* follow the anchor until we command it */
+    }
+
+    if (!c->active || !valid) {
         return;
     }
-    const float mean = (float)(s_sum / (double)s_n);
-    s_sum = 0.0;
-    s_n = 0;
-    s_avg_m = mean;
+    if (peer_dly != c->peer_cmd) {
+        return; /* anchor has not adopted the new value yet */
+    }
 
-    const float err = mean - s_target_m;
-    const float band = (s_state == 2U) ? CAL_REARM_M : CAL_DEADBAND_M;
+    c->sum += (double)dist_m;
+    if (++c->n < CAL_BATCH) {
+        return;
+    }
+    const float mean = (float)(c->sum / (double)c->n);
+    c->sum = 0.0;
+    c->n = 0;
+    c->avg_m = mean;
+    c->has_avg = true;
+
+    const float err = mean - c->target_m;
+    const float band = (c->state == 2U) ? CAL_REARM_M : CAL_DEADBAND_M;
     if (fabsf(err) <= band) {
-        if (s_state != 2U) {
-            s_state = 2U;
-            save_own();
-            ESP_LOGI(TAG, "locked: anchor=%u tag=%u error=%.1f mm",
-                     (unsigned)s_dly, (unsigned)s_peer_cmd, (double)(err * 1000.0f));
+        if (c->state != 2U) {
+            c->state = 2U;
+            c->cmd_valid = true; /* so that SAVE reaches the anchor */
+            if (tune_tag) {
+                save_own();
+            }
+            ESP_LOGI(TAG, "anchor %u locked: tag=%u anchor=%u error=%.1f mm",
+                     (unsigned)anchor_id, (unsigned)s_dly, (unsigned)c->peer_cmd,
+                     (double)(err * 1000.0f));
         }
         return;
     }
 
     /* Longer measured distance than true -> raise the delays. */
     const int32_t total = (int32_t)lroundf(CAL_GAIN * err / CAL_M_PER_UNIT);
-    const int32_t sum = (int32_t)s_dly + (int32_t)s_peer_cmd + total;
-    const int32_t a = sum / 2;
-    const int32_t t = sum - a;       /* equal split, differ by at most 1 */
-    const uint16_t a_new = clamp_dly(a);
-    const uint16_t t_new = clamp_dly(t);
-
-    set_radio_delay(a_new);
-    s_peer_cmd = t_new;
-    s_cmd_valid = true;
-    s_state = (a_new != a || t_new != t) ? 3U : 1U;
-    ESP_LOGI(TAG, "mean=%.3f m target=%.3f m err=%.1f mm -> anchor=%u tag=%u",
-             (double)mean, (double)s_target_m, (double)(err * 1000.0f),
-             (unsigned)a_new, (unsigned)t_new);
+    bool limited;
+    if (tune_tag) {
+        const int32_t sum = (int32_t)s_dly + (int32_t)c->peer_cmd + total;
+        const int32_t own = sum / 2;
+        const int32_t peer = sum - own; /* equal split, differ by at most 1 */
+        const uint16_t own_new = clamp_dly(own);
+        const uint16_t peer_new = clamp_dly(peer);
+        limited = (own_new != own || peer_new != peer);
+        set_radio_delay(own_new);
+        c->peer_cmd = peer_new;
+    } else {
+        const int32_t peer = (int32_t)c->peer_cmd + total;
+        const uint16_t peer_new = clamp_dly(peer);
+        limited = (peer_new != peer);
+        c->peer_cmd = peer_new;
+    }
+    c->cmd_valid = true;
+    c->state = limited ? 3U : 1U;
+    ESP_LOGI(TAG, "anchor %u: mean=%.3f m target=%.3f m err=%.1f mm -> tag=%u anchor=%u",
+             (unsigned)anchor_id, (double)mean, (double)c->target_m,
+             (double)(err * 1000.0f), (unsigned)s_dly, (unsigned)c->peer_cmd);
 }
 
 /* ---- public API ---- */
 
-esp_err_t uwb_poc_cal_set_target(float true_m)
+esp_err_t uwb_poc_cal_stop(uint16_t anchor_id)
 {
-    if (!(true_m > 0.0f && true_m < 200.0f)) {
+    cal_slot_t *c = slot_for(anchor_id);
+    if (c == NULL) {
         return ESP_ERR_INVALID_ARG;
     }
-    s_target_m = true_m;
-    s_avg_m = -1.0f;
-    s_active = true;
-    s_state = 1U;
-    s_gen++;
-    ESP_LOGI(TAG, "true distance set to %.3f m, tuning", (double)true_m);
+    if (c->active) {
+        c->active = false;
+        c->gen++;
+        ESP_LOGI(TAG, "anchor %u: tuning stopped", (unsigned)anchor_id);
+    }
     return ESP_OK;
 }
 
-esp_err_t uwb_poc_cal_stop(void)
+esp_err_t uwb_poc_cal_set_target(uint16_t anchor_id, float true_m)
 {
-    s_active = false;
-    s_cmd_valid = false;
-    s_state = 0U;
-    s_gen++;
-    ESP_LOGI(TAG, "tuning stopped");
+    cal_slot_t *c = slot_for(anchor_id);
+    if (c == NULL || !(true_m > 0.0f && true_m < 200.0f)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Only one anchor is tuned at a time. */
+    for (uint16_t id = 1; id <= UWB_POC_MAX_ANCHORS; ++id) {
+        if (id != anchor_id) {
+            (void)uwb_poc_cal_stop(id);
+        }
+    }
+    c->target_m = true_m;
+    c->active = true;
+    c->gen++;
+    ESP_LOGI(TAG, "anchor %u: true distance %.3f m, tuning", (unsigned)anchor_id, (double)true_m);
+    return ESP_OK;
+}
+
+esp_err_t uwb_poc_get_cal_for(uint16_t anchor_id, uwb_cal_t *cal)
+{
+    const cal_slot_t *c = slot_for(anchor_id);
+    if (c == NULL || cal == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    cal->own_dly = uwb_poc_cal_delay();
+    cal->peer_dly = c->peer_reported;
+    cal->target_m = c->active ? c->target_m : 0.0f;
+    cal->avg_m = c->has_avg ? c->avg_m : -1.0f;
+    cal->state = c->state;
     return ESP_OK;
 }
 
 esp_err_t uwb_poc_get_cal(uwb_cal_t *cal)
 {
-    if (cal == NULL) {
-        return ESP_ERR_INVALID_ARG;
-    }
-    cal->own_dly = uwb_poc_cal_delay();
-    cal->peer_dly = s_peer_known ? s_peer_reported : 0U;
-    cal->target_m = s_active ? s_target_m : 0.0f;
-    cal->avg_m = s_avg_m;
-    cal->state = s_state;
-    return ESP_OK;
+    return uwb_poc_get_cal_for(UWB_POC_CAL_ANCHOR_ID, cal);
 }

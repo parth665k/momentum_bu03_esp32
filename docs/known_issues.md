@@ -4,9 +4,9 @@ Track all observed issues here.
 
 ## Design constraints found during bring-up
 
-- **The Final must be sent before the anchor stops listening.** The anchor's RX
-  window after its Response is about 10 ms (`UWB_RX_TIMEOUT_UUS`). The tag's
-  Final delay (`UWB_TAG_FINAL_DELAY_US`) must stay well inside that window.
+- **The Final must be sent before the tag stops listening.** The tag's RX
+  window after its Response is about 10 ms (`UWB_RX_TIMEOUT_UUS`). The anchor's
+  Final delay (`UWB_ANCHOR_FINAL_DELAY_US`) must stay well inside that window.
 - **No logging between receiving the Response and transmitting the Final.** UART
   output at 115200 baud takes several milliseconds per line, which can make the
   delayed TX miss its slot (`FINAL late`).
@@ -32,10 +32,20 @@ Track all observed issues here.
 
 ## Protocol limits
 
-- **One tag + one anchor only.** The Poll is a broadcast, anchors do not filter\
-  by ID, and tag and anchor share node ID 1. Two anchors would reply at the same\
-  time and collide. The dashboard and position map already assume several\
-  anchors, so addressing or time slots are needed first.
+- **One tag only.** The tag asks anchors in turn (Req frame), so anchors do not
+  collide, but two tags would.
+- **Calibrate anchor 1 first.** It tunes the tag's delay too. Re-tuning it later
+  shifts the other anchors' distances.
+- **Two anchors give two mirror-image positions.** Three are needed for one.
+- **The tag computes and reports, anchors only answer.** Wi-Fi, the dashboard
+  link and the delay-calibration controller run on the tag. `range_ok` /
+  `range_bad` on the tag count results the tag computed. On the anchor,
+  `range_bad` counts failed exchanges and `range_ok` stays 0. The tag stays in
+  RX waiting for Polls, so it draws receive current all the time (about 44 mA
+  on channel 5), which matters if the tag is ever battery powered.
+- **Both nodes must run the same firmware version.** Poll and Final now come
+  from the anchor and Response from the tag. A node flashed with the old
+  roles does not interoperate.
 
 ## Build notes
 

@@ -21,3 +21,7 @@ sdkconfig.old
 
 # Your private defaults (Wi-Fi credentials), see sdkconfig.defaults.local.example
 sdkconfig.defaults.local
+
+build_*/
+sdkconfig.*
+fail_*.log

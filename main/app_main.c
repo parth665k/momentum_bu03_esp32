@@ -26,13 +26,14 @@ void app_main(void)
         return;
     }
 
-if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
-    ret = uwb_report_start();
-    if (ret != ESP_OK) {
-        ESP_LOGE(TAG, "uwb_report_start failed: %s (ranging continues without Wi-Fi)",
-                 esp_err_to_name(ret));
+    /* The tag computes the distance, so the tag reports it over Wi-Fi. */
+    if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_TAG) {
+        ret = uwb_report_start();
+        if (ret != ESP_OK) {
+            ESP_LOGE(TAG, "uwb_report_start failed: %s (ranging continues without Wi-Fi)",
+                     esp_err_to_name(ret));
+        }
     }
-}
 
     ret = uwb_poc_start();
     if (ret != ESP_OK) {
@@ -57,39 +58,39 @@ if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
                      (unsigned long)diag.range_ok_count,
                      (unsigned long)diag.range_invalid_count);
 
-            if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_TAG) {
-                /* The tag never computes a distance (the anchor does), so
+            if (UWB_POC_DEFAULT_ROLE == UWB_ROLE_ANCHOR) {
+                /* The anchor never computes a distance (the tag does), so
                  * show how the exchanges are going instead. */
-                const uint32_t answered = diag.tag_final_ok_count +
-                                          diag.tag_final_late_count +
-                                          diag.tag_resp_bad_count;
-                const uint32_t no_resp = (diag.tag_poll_count > answered)
-                                             ? diag.tag_poll_count - answered
+                const uint32_t answered = diag.init_final_ok_count +
+                                          diag.init_final_late_count +
+                                          diag.init_resp_bad_count;
+                const uint32_t no_resp = (diag.init_poll_count > answered)
+                                             ? diag.init_poll_count - answered
                                              : 0U;
-                const unsigned pct = (diag.tag_poll_count > 0U)
-                                         ? (unsigned)((100ULL * diag.tag_final_ok_count) /
-                                                      diag.tag_poll_count)
+                const unsigned pct = (diag.init_poll_count > 0U)
+                                         ? (unsigned)((100ULL * diag.init_final_ok_count) /
+                                                      diag.init_poll_count)
                                          : 0U;
                 ESP_LOGI(TAG,
-                         "TAG exchanges: polls=%lu completed=%lu (%u%%) no_resp=%lu "
-                         "bad_resp=%lu final_late=%lu last_anchor=%u "
-                         "(distance is computed and shown on the anchor)",
-                         (unsigned long)diag.tag_poll_count,
-                         (unsigned long)diag.tag_final_ok_count,
+                         "ANCHOR exchanges: polls=%lu completed=%lu (%u%%) no_resp=%lu "
+                         "bad_resp=%lu final_late=%lu last_tag=%u "
+                         "(distance is computed and shown on the tag)",
+                         (unsigned long)diag.init_poll_count,
+                         (unsigned long)diag.init_final_ok_count,
                          pct,
                          (unsigned long)no_resp,
-                         (unsigned long)diag.tag_resp_bad_count,
-                         (unsigned long)diag.tag_final_late_count,
-                         (unsigned)diag.tag_last_anchor_id);
+                         (unsigned long)diag.init_resp_bad_count,
+                         (unsigned long)diag.init_final_late_count,
+                         (unsigned)diag.init_last_tag_id);
             } else {
                 uwb_range_t range = {0};
                 if (uwb_poc_get_latest_range(&range) == ESP_OK && range.valid) {
                     ESP_LOGI(TAG,
-                             "ANCHOR range: tag=%u distance=%.2f m",
-                             (unsigned)range.tag_id,
+                             "TAG range: anchor=%u distance=%.2f m",
+                             (unsigned)range.anchor_id,
                              range.distance_m);
                 } else {
-                    ESP_LOGW(TAG, "ANCHOR range: no fresh range (waiting for a tag)");
+                    ESP_LOGW(TAG, "TAG range: no fresh range (waiting for an anchor)");
                 }
             }
         }

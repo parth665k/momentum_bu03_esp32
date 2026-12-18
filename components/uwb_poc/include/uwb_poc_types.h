@@ -48,17 +48,18 @@ typedef struct {
     uint32_t range_invalid_count;
     uint32_t last_range_ms;
     float last_range_m;
-    uint32_t tag_poll_count;       /* Polls attempted */
-    uint32_t tag_final_ok_count;   /* Resp received and Final transmitted */
-    uint32_t tag_final_late_count; /* Resp received but Final missed its slot */
-    uint32_t tag_resp_bad_count;   /* a frame arrived but it was not our Resp */
-    uint16_t tag_last_anchor_id;   /* anchor that answered most recently */
+    /* Initiator-side exchange counters: the anchor sends Poll and Final. */
+    uint32_t init_poll_count;       /* Polls attempted */
+    uint32_t init_final_ok_count;   /* Resp received and Final transmitted */
+    uint32_t init_final_late_count; /* Resp received but Final missed its slot */
+    uint32_t init_resp_bad_count;   /* a frame arrived but it was not our Resp */
+    uint16_t init_last_tag_id;      /* tag that answered most recently */
 } uwb_diag_t;
 
 /* Live antenna-delay calibration status (see uwb_poc_cal.c). */
 typedef struct {
     uint16_t own_dly;   /* this node's antenna delay right now */
-    uint16_t peer_dly;  /* anchor: delay last reported by the tag, 0 = unknown */
+    uint16_t peer_dly;  /* tag: delay last reported by the anchor, 0 = unknown */
     float target_m;     /* true distance given by the dashboard, 0 = none */
     float avg_m;        /* mean of the last finished batch, < 0 = none yet */
     uint8_t state;      /* 0 idle, 1 tuning, 2 locked, 3 delay limit reached */

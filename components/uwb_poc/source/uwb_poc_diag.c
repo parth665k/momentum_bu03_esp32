@@ -141,23 +141,23 @@ void uwb_poc_diag_update_range(float distance_m, bool valid)
     uwb_poc_diag_unlock();
 }
 
-void uwb_poc_diag_tag_event(uwb_tag_event_t ev, uint16_t anchor_id)
+void uwb_poc_diag_init_event(uwb_init_event_t ev, uint16_t tag_id)
 {
     uwb_poc_diag_lock();
     switch (ev) {
-    case UWB_TAG_EV_POLL:
-        s_diag.tag_poll_count++;
+    case UWB_INIT_EV_POLL:
+        s_diag.init_poll_count++;
         break;
-    case UWB_TAG_EV_FINAL_OK:
-        s_diag.tag_final_ok_count++;
-        s_diag.tag_last_anchor_id = anchor_id;
+    case UWB_INIT_EV_FINAL_OK:
+        s_diag.init_final_ok_count++;
+        s_diag.init_last_tag_id = tag_id;
         break;
-    case UWB_TAG_EV_FINAL_LATE:
-        s_diag.tag_final_late_count++;
-        s_diag.tag_last_anchor_id = anchor_id;
+    case UWB_INIT_EV_FINAL_LATE:
+        s_diag.init_final_late_count++;
+        s_diag.init_last_tag_id = tag_id;
         break;
-    case UWB_TAG_EV_RESP_BAD:
-        s_diag.tag_resp_bad_count++;
+    case UWB_INIT_EV_RESP_BAD:
+        s_diag.init_resp_bad_count++;
         break;
     }
     uwb_poc_diag_unlock();

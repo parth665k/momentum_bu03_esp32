@@ -1,6 +1,7 @@
 #pragma once
 
 #include "driver/spi_master.h"
+#include "sdkconfig.h"
 #include "uwb_poc_types.h"
 
 #define UWB_POC_SPI_HOST SPI2_HOST
@@ -45,8 +46,13 @@
 
 #define UWB_POC_SPI_CLOCK_HZ (8 * 1000 * 1000)
 
-#define UWB_POC_DEFAULT_NODE_ID 1
-#define UWB_POC_DEFAULT_ROLE UWB_ROLE_ANCHOR
+/* menuconfig -> UWB POC. Anchors must be 1, 2, ... */
+#define UWB_POC_DEFAULT_NODE_ID CONFIG_UWB_POC_NODE_ID
+#define UWB_POC_ANCHOR_COUNT CONFIG_UWB_POC_ANCHOR_COUNT
+#define UWB_POC_MAX_ANCHORS 8
+#define UWB_POC_CAL_ANCHOR_ID 1       /* this anchor is calibrated together with the tag */
+#define UWB_POC_TAG_SLOT_GAP_MS 20
+#define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG
 #define UWB_POC_DEFAULT_CHANNEL 5
 #define UWB_POC_DEFAULT_DATA_RATE 6800
 

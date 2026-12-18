@@ -24,11 +24,8 @@ static const char *TAG = "UWB_REPORT";
 #define REPORT_QUEUE_LEN 32
 #define REPORT_TASK_STACK_BYTES 4096
 #define REPORT_TASK_PRIORITY 3 /* below the ranging task (5) */
-#if CONFIG_FREERTOS_UNICORE
-#define REPORT_TASK_CORE 0
-#else
-#define REPORT_TASK_CORE 0     /* Wi-Fi lives on core 0, ranging is pinned to core 1 */
-#endif
+#define REPORT_TASK_CORE 0     /* Wi-Fi core. Single-core chips share it with ranging */
+#define REPORT_MAX_ANCHORS 16
 #define CMD_TASK_STACK_BYTES 4096
 #define CMD_TASK_PRIORITY 2
 
@@ -38,11 +35,16 @@ typedef struct {
     uint16_t tag_id;
     float distance_m;
     bool valid;
+    uint32_t range_ok;
+    uint32_t range_bad;
 } report_item_t;
 
 static QueueHandle_t s_queue;
 static volatile bool s_got_ip;
-static uint32_t s_seq; /* written only by the ranging task */
+/* Per anchor, written only by the ranging task. */
+static uint32_t s_seq[REPORT_MAX_ANCHORS];
+static uint32_t s_ok[REPORT_MAX_ANCHORS];
+static uint32_t s_bad[REPORT_MAX_ANCHORS];
 static struct sockaddr_in s_dest;
 
 /* Runs in the ranging task. Must never block. */
@@ -52,8 +54,23 @@ static void on_range(const uwb_range_t *range)
         return;
     }
 
+    /* The tag does not know the anchor until the first POLL arrives. Without an
+     * anchor id the dashboard would invent an "anchor 0", so report nothing. */
+    if (range->anchor_id == 0U || range->anchor_id > REPORT_MAX_ANCHORS) {
+        return;
+    }
+
+    const unsigned i = range->anchor_id - 1U;
+    if (range->valid) {
+        s_ok[i]++;
+    } else {
+        s_bad[i]++;
+    }
+
     report_item_t item = {
-        .seq = s_seq++,
+        .seq = s_seq[i]++,
+        .range_ok = s_ok[i],
+        .range_bad = s_bad[i],
         .anchor_id = range->anchor_id,
         .tag_id = range->tag_id,
         .distance_m = range->distance_m,
@@ -92,9 +109,6 @@ static void report_task(void *arg)
             }
         }
 
-        uwb_diag_t diag = {0};
-        (void)uwb_poc_get_diag(&diag);
-
         char dist[16];
         if (item.valid) {
             snprintf(dist, sizeof(dist), "%.3f", (double)item.distance_m);
@@ -103,9 +117,17 @@ static void report_task(void *arg)
         }
 
         uwb_cal_t cal = {0};
-        (void)uwb_poc_get_cal(&cal);
+        (void)uwb_poc_get_cal_for(item.anchor_id, &cal);
+        char dly_a[16];
         char target[16];
         char cal_avg[16];
+        /* On the tag own_dly is the tag's delay and peer_dly the anchor's
+         * (0 = the anchor has not reported yet). */
+        if (cal.peer_dly != 0U) {
+            snprintf(dly_a, sizeof(dly_a), "%u", (unsigned)cal.peer_dly);
+        } else {
+            snprintf(dly_a, sizeof(dly_a), "null");
+        }
         if (cal.target_m > 0.0f) {
             snprintf(target, sizeof(target), "%.3f", (double)cal.target_m);
         } else {
@@ -120,16 +142,16 @@ static void report_task(void *arg)
         int len = snprintf(buf, sizeof(buf),
                            "{\"anchor\":%u,\"tag\":%u,\"seq\":%lu,\"dist\":%s,"
                            "\"range_ok\":%lu,\"range_bad\":%lu,"
-                           "\"dly_a\":%u,\"dly_t\":%u,\"cal\":%u,"
+                           "\"dly_a\":%s,\"dly_t\":%u,\"cal\":%u,"
                            "\"target\":%s,\"cal_avg\":%s}",
                            (unsigned)item.anchor_id,
                            (unsigned)item.tag_id,
                            (unsigned long)item.seq,
                            dist,
-                           (unsigned long)diag.range_ok_count,
-                           (unsigned long)diag.range_invalid_count,
+                           (unsigned long)item.range_ok,
+                           (unsigned long)item.range_bad,
+                           dly_a,
                            (unsigned)cal.own_dly,
-                           (unsigned)cal.peer_dly,
                            (unsigned)cal.state,
                            target,
                            cal_avg);
@@ -151,22 +173,32 @@ static void report_task(void *arg)
 
 /*
  * Commands from the dashboard (UDP, JSON), accepted only from the server IP:
- *   {"cmd":"target","dist":1.500}   true distance in metres, start tuning
- *   {"cmd":"stop"}                  stop tuning, keep current delays
+ *   {"cmd":"target","anchor":2,"dist":1.500}  start tuning that anchor
+ *   {"cmd":"stop","anchor":2}                 stop tuning, keep current delays
+ * "anchor" defaults to 1.
  */
+static float cmd_number(const char *msg, const char *key, float fallback)
+{
+    const char *p = strstr(msg, key);
+    p = (p != NULL) ? strchr(p, ':') : NULL;
+    return (p != NULL) ? strtof(p + 1, NULL) : fallback;
+}
+
 static void handle_cmd(const char *msg)
 {
+    const float a = cmd_number(msg, "\"anchor\"", 1.0f);
+    if (!(a >= 1.0f && a <= REPORT_MAX_ANCHORS)) {
+        return;
+    }
+    const uint16_t anchor_id = (uint16_t)a;
+
     if (strstr(msg, "\"target\"") != NULL) {
-        const char *p = strstr(msg, "\"dist\"");
-        p = (p != NULL) ? strchr(p, ':') : NULL;
-        if (p != NULL) {
-            const float v = strtof(p + 1, NULL);
-            if (uwb_poc_cal_set_target(v) != ESP_OK) {
-                ESP_LOGW(TAG, "ignored true distance %.3f", (double)v);
-            }
+        const float v = cmd_number(msg, "\"dist\"", 0.0f);
+        if (uwb_poc_cal_set_target(anchor_id, v) != ESP_OK) {
+            ESP_LOGW(TAG, "ignored true distance %.3f for anchor %u", (double)v, (unsigned)anchor_id);
         }
     } else if (strstr(msg, "\"stop\"") != NULL) {
-        (void)uwb_poc_cal_stop();
+        (void)uwb_poc_cal_stop(anchor_id);
     }
 }
 
