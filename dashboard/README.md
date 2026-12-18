@@ -34,8 +34,8 @@ Put the tag at a distance you measured yourself, type it in and press Set. The
 tag tunes its own antenna delay and the anchor's in real time until its
 measured average matches, keeping the two values equal (within 1). The delays
 shown are read-only. Values are saved in flash once locked. The tag listens
-for the command on UDP 4211 (`--cmd-port`, Kconfig `UWB_REPORT_CMD_PORT`) and
-only accepts it from the dashboard server IP set in menuconfig. Press Stop to
+for the command on UDP 4211 (`--cmd-port`, `UWB_POC_CMD_PORT`) and
+only accepts it from the dashboard server IP set in `uwb_poc_config.h`. Press Stop to
 freeze the delays.
 
 If Set does nothing, check that the laptop reaches the tag over Wi-Fi and

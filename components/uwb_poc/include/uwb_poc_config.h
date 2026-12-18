@@ -53,8 +53,9 @@
 #define UWB_NODE_TAG     0
 #define UWB_NODE_ANCHOR1 1
 #define UWB_NODE_ANCHOR2 2
+#define UWB_NODE_ANCHOR3 3
 
-#define UWB_POC_NODE UWB_NODE_TAG  /* change this to UWB_NODE_ANCHOR1 or UWB_NODE_ANCHOR2 for anchors */
+#define UWB_POC_NODE UWB_NODE_ANCHOR3 /* or UWB_NODE_ANCHOR1/2/3 for anchors */
 
 #if UWB_POC_NODE == UWB_NODE_TAG
 #define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG
@@ -68,11 +69,41 @@
 #define UWB_POC_DEFAULT_ROLE UWB_ROLE_ANCHOR
 #define UWB_POC_DEFAULT_NODE_ID 2
 #define UWB_POC_NODE_NAME "ANCHOR2"
+#elif UWB_POC_NODE == UWB_NODE_ANCHOR3
+#define UWB_POC_DEFAULT_ROLE UWB_ROLE_ANCHOR
+#define UWB_POC_DEFAULT_NODE_ID 3
+#define UWB_POC_NODE_NAME "ANCHOR3"
 #else
-#error "UWB_POC_NODE must be UWB_NODE_TAG, UWB_NODE_ANCHOR1 or UWB_NODE_ANCHOR2"
+#error "UWB_POC_NODE must be UWB_NODE_TAG or UWB_NODE_ANCHOR1/2/3"
 #endif
 
-#define UWB_POC_ANCHOR_COUNT 2      /* the tag ranges anchors 1..2 in turn */
+/*
+ * Wi-Fi and dashboard settings. Only the tag joins Wi-Fi and reports.
+ * Edit them here. To keep the password out of git, create
+ * components/uwb_poc/include/uwb_poc_secrets.h (git-ignored, see
+ * uwb_poc_secrets.h.example) and define any of these there instead.
+ */
+#if __has_include("uwb_poc_secrets.h")
+#include "uwb_poc_secrets.h"
+#endif
+
+#ifndef UWB_POC_WIFI_SSID
+#define UWB_POC_WIFI_SSID "Airtel_Momentum"             /* 2.4 GHz network only */
+#endif
+#ifndef UWB_POC_WIFI_PASSWORD
+#define UWB_POC_WIFI_PASSWORD "India@123"               /* empty = open network */
+#endif
+#ifndef UWB_POC_SERVER_IP
+#define UWB_POC_SERVER_IP "192.168.1.6"       /* laptop running dashboard/server.py */
+#endif
+#ifndef UWB_POC_SERVER_PORT
+#define UWB_POC_SERVER_PORT 4210               /* tag sends reports here */
+#endif
+#ifndef UWB_POC_CMD_PORT
+#define UWB_POC_CMD_PORT 4211                  /* tag listens here; match --cmd-port */
+#endif
+
+#define UWB_POC_ANCHOR_COUNT 3      /* the tag ranges anchors 1..3 in turn */
 #define UWB_POC_MAX_ANCHORS 8
 #define UWB_POC_CAL_ANCHOR_ID 1       /* this anchor is calibrated together with the tag */
 #define UWB_POC_TAG_SLOT_GAP_MS 20

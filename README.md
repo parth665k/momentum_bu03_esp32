@@ -24,7 +24,7 @@ IRQ line instead of polling the status register on a timer.
 - **Not yet verified after the role change:** live delay calibration from the
   dashboard (the controller now runs on the tag), long-run stability, and the
   antenna delay on the LLC board (the default 16365 was tuned on the dev boards).
-- **Two anchors (ESP32-C3 SuperMini):** implemented, not yet built or tested on
+- **Three anchors (ESP32-C3 SuperMini):** implemented, not yet built or tested on
   hardware.
 - **Not supported:** more than one tag in firmware (see
   [`docs/known_issues.md`](docs/known_issues.md)).
@@ -39,7 +39,7 @@ version.
 
 - ESP32 / ESP32-S3 host MCU, BU03 over SPI
 - DW3000 driver integration (Qorvo driver, vendored)
-- DS-TWR ranging, **one tag + up to 8 anchors** (default 2), tag asks each in turn
+- DS-TWR ranging, **one tag + up to 8 anchors** (default 3), tag asks each in turn
 - IRQ-driven event handling
 - Wi-Fi UDP reporting from the tag to a laptop dashboard (the anchor has no Wi-Fi)
 - Live antenna-delay calibration started from the dashboard
@@ -115,34 +115,22 @@ Notes when switching boards:
 - If `fullclean` says the `build` folder is not a CMake build directory, delete
   the `build` folder manually and run `set-target` again.
 
-### Wi-Fi settings and secrets
+### Wi-Fi and dashboard settings
 
-`sdkconfig` is generated per target and is **not tracked by git**. Keep your own
-Wi-Fi details in a git-ignored file so they survive `idf.py set-target`:
+These are plain defines in `components/uwb_poc/include/uwb_poc_config.h`, next to
+the node selection. They are not in `sdkconfig`/menuconfig, so `set-target`
+does not reset them.
 
-1. Copy `sdkconfig.defaults.local.example` to `sdkconfig.defaults.local`.
-2. Fill in your network:
-
-   ```text
-   CONFIG_UWB_REPORT_WIFI_SSID="your-network-name"
-   CONFIG_UWB_REPORT_WIFI_PASSWORD="your-password"
-   ```
-
-3. Run `idf.py set-target ...` and build. The file is applied automatically
-   whenever `sdkconfig` is generated (see `CMakeLists.txt`).
-
-Shared settings belong in `sdkconfig.defaults`. Never commit
-`sdkconfig.defaults.local` or `sdkconfig`.
-
-The remaining settings are under **UWB report (Wi-Fi to dashboard)** in
-`idf.py menuconfig`:
-
-| Setting | Default | Notes |
+| Define | Default | Notes |
 |---|---|---|
-| Wi-Fi SSID / password | `myssid` / empty | 2.4 GHz network only |
-| Dashboard server IPv4 address | `192.168.1.16` | The laptop's Wi-Fi IPv4 address (`ipconfig` on Windows). Change it to yours |
-| Dashboard server UDP port | 4210 | The tag sends reports here |
-| UDP port the tag listens on for dashboard commands | 4211 | Must match `--cmd-port` of `dashboard/server.py` |
+| `UWB_POC_WIFI_SSID` / `UWB_POC_WIFI_PASSWORD` | `myssid` / empty | 2.4 GHz network only |
+| `UWB_POC_SERVER_IP` | `192.168.1.16` | The laptop's Wi-Fi IPv4 address (`ipconfig` on Windows). Change it to yours |
+| `UWB_POC_SERVER_PORT` | 4210 | The tag sends reports here |
+| `UWB_POC_CMD_PORT` | 4211 | The tag listens here for dashboard commands. Must match `--cmd-port` of `dashboard/server.py` |
+
+To keep the password out of git, copy `components/uwb_poc/include/uwb_poc_secrets.h.example`
+to `uwb_poc_secrets.h` (git-ignored) and define the values there. They override
+the defaults in `uwb_poc_config.h`. Never commit `uwb_poc_secrets.h` or `sdkconfig`.
 
 ## Anchors (ESP32-C3 SuperMini)
 
@@ -159,11 +147,11 @@ components/uwb_poc/include/uwb_poc_config.h
 ```
 
 ```c
-#define UWB_POC_NODE UWB_NODE_TAG      // or UWB_NODE_ANCHOR1, UWB_NODE_ANCHOR2
+#define UWB_POC_NODE UWB_NODE_TAG      // or UWB_NODE_ANCHOR1, UWB_NODE_ANCHOR2, UWB_NODE_ANCHOR3
 ```
 
-Role and node id follow from that one line (tag id 1, anchors 1 and 2). The tag
-ranges two anchors.
+Role and node id follow from that one line (tag id 1, anchors 1 to 3). The tag
+ranges three anchors.
 
 Build and flash once per board, changing `UWB_POC_NODE` between builds. Both boards
 must use the same PHY settings (the defaults below). Only the **tag** joins
@@ -240,7 +228,7 @@ Delays are limited to 15000-18000 (status **Delay limit reached** if it hits
 that). Only the sum of the two delays changes the distance, so the tag keeps
 the two values equal. The delay columns on the dashboard are read-only. The
 tag listens for the command on UDP 4211 and accepts it only from the
-dashboard server IP set in menuconfig.
+dashboard server IP set in `uwb_poc_config.h`.
 
 ## Default configuration
 
@@ -381,7 +369,7 @@ is normally twice `tx` (it receives Poll and Final for every Response).
 | Anchor `rx_to` keeps rising, tag `rx_ok` stays 0 | Tag not running, antenna problem, or PHY mismatch between boards |
 | `FINAL late` | The delayed TX missed its slot. Remove logging in that path or raise `UWB_ANCHOR_FINAL_DELAY_US` |
 | `BAD RESP` / `BAD FINAL` | Sequence number or frame mismatch between the two boards |
-| Dashboard shows nothing but ranging works | No `got IP` line (wrong SSID/password, or 5 GHz only), wrong server IP in menuconfig, or the firewall blocks UDP 4210 |
+| Dashboard shows nothing but ranging works | No `got IP` line (wrong SSID/password, or 5 GHz only), wrong `UWB_POC_SERVER_IP` in `uwb_poc_config.h`, or the firewall blocks UDP 4210 |
 | Dashboard receives data but Set (calibration) does nothing | See below |
 | Distance has a constant offset | Antenna delay not calibrated: use the dashboard's Delay calibration |
 | Dashboard shows nothing, anchor log shows completed exchanges | The **tag** build is missing the Wi-Fi settings, or it is not the board with role TAG |

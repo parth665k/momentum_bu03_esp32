@@ -18,6 +18,7 @@
 #include "lwip/sockets.h"
 #include "nvs_flash.h"
 #include "uwb_poc.h"
+#include "uwb_poc_config.h"
 
 static const char *TAG = "UWB_REPORT";
 
@@ -213,7 +214,7 @@ static void cmd_task(void *arg)
             struct sockaddr_in local = {0};
             local.sin_family = AF_INET;
             local.sin_addr.s_addr = htonl(INADDR_ANY);
-            local.sin_port = htons(CONFIG_UWB_REPORT_CMD_PORT);
+            local.sin_port = htons(UWB_POC_CMD_PORT);
             if (sock < 0 || bind(sock, (struct sockaddr *)&local, sizeof(local)) != 0) {
                 ESP_LOGW(TAG, "command socket not ready errno=%d, retrying", errno);
                 if (sock >= 0) {
@@ -224,7 +225,7 @@ static void cmd_task(void *arg)
                 continue;
             }
             ESP_LOGI(TAG, "listening for dashboard commands on UDP %d",
-                     CONFIG_UWB_REPORT_CMD_PORT);
+                     UWB_POC_CMD_PORT);
         }
 
         char msg[96];
@@ -267,8 +268,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         const ip_event_got_ip_t *ev = (const ip_event_got_ip_t *)data;
         ESP_LOGI(TAG, "got IP " IPSTR ", sending to %s:%d",
                  IP2STR(&ev->ip_info.ip),
-                 CONFIG_UWB_REPORT_SERVER_IP,
-                 CONFIG_UWB_REPORT_SERVER_PORT);
+                 UWB_POC_SERVER_IP,
+                 UWB_POC_SERVER_PORT);
         s_got_ip = true;
     } else if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP) {
         s_got_ip = false;
@@ -316,11 +317,11 @@ static esp_err_t wifi_start(void)
     }
 
     wifi_config_t wc = {0};
-    strlcpy((char *)wc.sta.ssid, CONFIG_UWB_REPORT_WIFI_SSID, sizeof(wc.sta.ssid));
-    strlcpy((char *)wc.sta.password, CONFIG_UWB_REPORT_WIFI_PASSWORD,
+    strlcpy((char *)wc.sta.ssid, UWB_POC_WIFI_SSID, sizeof(wc.sta.ssid));
+    strlcpy((char *)wc.sta.password, UWB_POC_WIFI_PASSWORD,
             sizeof(wc.sta.password));
     wc.sta.threshold.authmode =
-        (CONFIG_UWB_REPORT_WIFI_PASSWORD[0] == '\0') ? WIFI_AUTH_OPEN
+        (UWB_POC_WIFI_PASSWORD[0] == '\0') ? WIFI_AUTH_OPEN
                                                      : WIFI_AUTH_WPA2_PSK;
     wc.sta.pmf_cfg.capable = true;
     wc.sta.pmf_cfg.required = false;
@@ -341,7 +342,7 @@ static esp_err_t wifi_start(void)
     /* Modem sleep adds tens of ms of random delay to every packet. */
     (void)esp_wifi_set_ps(WIFI_PS_NONE);
 
-    ESP_LOGI(TAG, "Wi-Fi started, joining \"%s\"", CONFIG_UWB_REPORT_WIFI_SSID);
+    ESP_LOGI(TAG, "Wi-Fi started, joining \"%s\"", UWB_POC_WIFI_SSID);
     return ESP_OK;
 }
 
@@ -353,9 +354,9 @@ esp_err_t uwb_report_start(void)
 
     memset(&s_dest, 0, sizeof(s_dest));
     s_dest.sin_family = AF_INET;
-    s_dest.sin_port = htons(CONFIG_UWB_REPORT_SERVER_PORT);
-    if (inet_pton(AF_INET, CONFIG_UWB_REPORT_SERVER_IP, &s_dest.sin_addr) != 1) {
-        ESP_LOGE(TAG, "bad server IP \"%s\"", CONFIG_UWB_REPORT_SERVER_IP);
+    s_dest.sin_port = htons(UWB_POC_SERVER_PORT);
+    if (inet_pton(AF_INET, UWB_POC_SERVER_IP, &s_dest.sin_addr) != 1) {
+        ESP_LOGE(TAG, "bad server IP \"%s\"", UWB_POC_SERVER_IP);
         return ESP_ERR_INVALID_ARG;
     }
 

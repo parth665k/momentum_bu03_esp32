@@ -19,8 +19,8 @@ __pycache__/
 sdkconfig
 sdkconfig.old
 
-# Your private defaults (Wi-Fi credentials), see sdkconfig.defaults.local.example
-sdkconfig.defaults.local
+# Your private Wi-Fi settings, see uwb_poc_secrets.h.example
+components/uwb_poc/include/uwb_poc_secrets.h
 
 build_*/
 sdkconfig.*
