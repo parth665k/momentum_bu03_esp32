@@ -107,6 +107,15 @@ dialog#tagDialog[open]{display:flex;flex-direction:column;gap:8px}
   </div>
 </div></dialog>
 
+<div class="panel" id="surveyPanel">
+  <h3>Anchor survey</h3>
+  <p><button type="button" id="svToggle" class="hbtn">Start survey</button>
+  <label><input type="checkbox" id="svFlip"> Flip map</label> <span id="svNote"></span></p>
+  <table class="avg"><thead><tr><th>Anchors</th><th>Measured</th><th>Distance used (m)</th><th></th></tr></thead><tbody id="svBody"></tbody></table>
+  <p><button type="button" id="svCal" class="hbtn">Calibrate anchors to the typed distances</button></p>
+  <p>Tag to anchor, taped (m): <span id="svTag"></span> <button type="button" id="svTagCal" class="hbtn">Calibrate tag</button></p>
+</div>
+
 <dialog id="tagDialog">
   <div class="dlghead"><span id="tagNote"></span><button type="button" id="tagClose" class="hbtn">Close</button></div>
   <canvas id="tagCv"></canvas>
@@ -307,6 +316,7 @@ function connect() {
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
     const now = Date.now() / 1000;
+    if (m.type === "survey") { onSurvey(m); return; }
     if (m.type === "snapshot") {
       for (const [k, s] of Object.entries(m.anchors)) {
         const id = Number(k);
@@ -683,6 +693,92 @@ const tagCv = document.getElementById("tagCv");
 const tagNote = document.getElementById("tagNote");
 document.getElementById("tagOpen").addEventListener("click", () => tagDialog.showModal());
 document.getElementById("tagClose").addEventListener("click", () => tagDialog.close());
+
+/* ---------- anchor survey and calibration ---------- */
+const SV_PAIRS = ["1-2", "1-3", "2-3"], SV_KEY = "uwb.survey.v1", M_PER_DLY = 0.004691;
+let sv = {meas: {}, typed: {}, flip: false}, svOn = false, svCount = 0;
+const svSamples = {}, svDly = {};
+try { Object.assign(sv, JSON.parse(localStorage.getItem(SV_KEY) || "{}")); } catch (e) {}
+const byId = id => document.getElementById(id);
+const svSave = () => { try { localStorage.setItem(SV_KEY, JSON.stringify(sv)); } catch (e) {} };
+const sendTag = cmd => wsRef && wsRef.readyState === 1 && wsRef.send(JSON.stringify({type: "tag_cmd", cmd}));
+const mean = v => v.reduce((s, x) => s + x, 0) / v.length;
+const typed = k => parseFloat(sv.typed[k]);
+
+byId("svBody").innerHTML = SV_PAIRS.map(k =>
+  `<tr><td>${k}</td><td id="m${k}">-</td><td><input type="number" step="0.001" id="t${k}"></td><td><button type="button" class="hbtn" id="r${k}">Reset to measured</button></td></tr>`).join("");
+byId("svTag").innerHTML = [1, 2, 3].map(i => `A${i} <input type="number" step="0.001" id="tg${i}" style="width:6em">`).join(" ");
+
+function placeAnchors() {
+  const d = SV_PAIRS.map(k => typed(k) > 0 ? typed(k) : sv.meas[k]);
+  SV_PAIRS.forEach(k => { byId("m" + k).textContent = sv.meas[k] ? sv.meas[k].toFixed(3) + " m" : "-"; byId("t" + k).placeholder = sv.meas[k] ? sv.meas[k].toFixed(3) : ""; });
+  if (!d.every(v => v > 0)) return;
+  const [a, b, c] = d;
+  const x = (a * a + b * b - c * c) / (2 * a), y2 = b * b - x * x;
+  byId("svNote").textContent = y2 < 0 ? "These distances do not form a triangle." : "";
+  if (y2 < 0) return;
+  const pos = [[0, 0], [a, 0], [x, (sv.flip ? -1 : 1) * Math.sqrt(y2)]];
+  pos.forEach((p, i) => {
+    savedPos[i + 1] = p.map(v => Math.round(v * 1000) / 1000);
+    const an = anchors.get(i + 1);
+    if (an) { [an.px.value, an.py.value] = savedPos[i + 1]; an.px.classList.remove("def"); an.py.classList.remove("def"); }
+  });
+  savePos();
+}
+
+function onSurvey(m) {
+  const k = `${m.i}-${m.j}`;
+  if (!SV_PAIRS.includes(k)) return;
+  const s = (svSamples[k] = svSamples[k] || []);
+  s.push(m.dist); if (s.length > 40) s.shift();
+  svDly[m.i] = m.dly_i; svDly[m.j] = m.dly_j;
+  sv.meas[k] = mean(s);
+  placeAnchors();
+  if (++svCount % 20 === 0) svSave();
+}
+
+SV_PAIRS.forEach(k => {
+  const t = byId("t" + k);
+  t.value = sv.typed[k] || "";
+  t.addEventListener("input", () => { sv.typed[k] = t.value; svSave(); placeAnchors(); });
+  byId("r" + k).addEventListener("click", () => { delete sv.typed[k]; t.value = ""; svSave(); placeAnchors(); });
+});
+byId("svFlip").checked = sv.flip;
+byId("svFlip").addEventListener("change", e => { sv.flip = e.target.checked; svSave(); placeAnchors(); });
+byId("svToggle").addEventListener("click", () => {
+  svOn = !svOn;
+  sendTag({cmd: "survey", on: svOn ? 1 : 0});
+  if (svOn) { OPTIONAL_ANCHORS.forEach(i => activeAnchors.add(i)); try { localStorage.setItem(ACTIVE_KEY, JSON.stringify([...activeAnchors])); } catch (e) {} renderAnchorControls(); }
+  byId("svToggle").textContent = svOn ? "Stop survey" : "Start survey";
+  byId("svNote").textContent = svOn ? "Survey running. Tag ranging is paused." : "";
+});
+
+byId("svCal").addEventListener("click", () => {
+  if (!SV_PAIRS.every(k => typed(k) > 0 && (svSamples[k] || []).length >= 20)) {
+    byId("svNote").textContent = "Start the survey, type all three taped distances and wait for 20 samples each."; return;
+  }
+  const [r12, r13, r23] = SV_PAIRS.map(k => (mean(svSamples[k]) - typed(k)) / M_PER_DLY);
+  const fix = [(r12 + r13 - r23) / 2, (r12 + r23 - r13) / 2, (r13 + r23 - r12) / 2];
+  fix.forEach((c, i) => sendTag({cmd: "setdly", anchor: i + 1, dly: Math.round(svDly[i + 1] + c)}));
+  SV_PAIRS.forEach(k => { svSamples[k] = []; });
+  byId("svNote").textContent = "Delays sent. Measured values should now match.";
+});
+
+byId("svTagCal").addEventListener("click", () => {
+  const now = Date.now() / 1000, errs = [];
+  let dly = 0;
+  for (const i of [1, 2, 3]) {
+    const t = parseFloat(byId("tg" + i).value), a = anchors.get(i);
+    const v = a ? a.hist.filter(h => h[0] > now - 3).map(h => h[1]) : [];
+    if (!(t > 0) || v.length < 5 || !a.dlyT || svOn) {
+      byId("svNote").textContent = "Stop the survey, enable all anchors and type all three tag distances."; return;
+    }
+    errs.push(mean(v) - t); dly = a.dlyT;
+  }
+  sendTag({cmd: "setdly", anchor: 0, dly: Math.round(dly + mean(errs) / M_PER_DLY)});
+  byId("svNote").textContent = "Tag delay sent. Error before (cm): " + errs.map((e, i) => `A${i + 1} ${(e * 100).toFixed(1)}`).join(", ");
+});
+placeAnchors();
 </script>
 </body>
 </html>

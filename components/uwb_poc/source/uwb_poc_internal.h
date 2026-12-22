@@ -45,4 +45,5 @@ esp_err_t uwb_poc_diag_get(uwb_diag_t *diag);
 uint16_t uwb_poc_cal_delay(void); /* current own delay, loads flash on first call */
 void uwb_poc_cal_follower_on_resp(uint16_t cmd_dly, uint8_t flags);
 void uwb_poc_cal_resp_fields(uint16_t anchor_id, uint16_t *cmd_dly, uint8_t *flags);
+void uwb_poc_cal_reset(uint16_t anchor_id); /* 0 = all; ranging task only */
 void uwb_poc_cal_controller_update(uint16_t anchor_id, bool valid, float dist_m, uint16_t peer_dly);

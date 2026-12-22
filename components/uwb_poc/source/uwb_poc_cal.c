@@ -256,6 +256,19 @@ void uwb_poc_cal_controller_update(uint16_t anchor_id, bool valid, float dist_m,
              (double)(err * 1000.0f), (unsigned)s_dly, (unsigned)c->peer_cmd);
 }
 
+void uwb_poc_cal_reset(uint16_t anchor_id)
+{
+    for (uint16_t id = 1; id <= UWB_POC_MAX_ANCHORS; ++id) {
+        if (anchor_id == 0U || anchor_id == id) {
+            cal_slot_t *c = &s_slot[id - 1U];
+            c->active = false;
+            c->cmd_valid = false;
+            c->state = 0;
+            c->seen_gen = c->gen;
+        }
+    }
+}
+
 /* ---- public API ---- */
 
 esp_err_t uwb_poc_cal_stop(uint16_t anchor_id)

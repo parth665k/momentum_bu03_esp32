@@ -44,6 +44,7 @@ clients = set()
 state = {}  # anchor id -> dict
 udp_transport = None
 cmd_port = 4211
+tag_ip = None  # source of the last tag packet
 
 
 def send_cmd(aid, cmd):
@@ -59,6 +60,14 @@ def send_cmd(aid, cmd):
 
 def handle_ws(m):
     """Message from the browser."""
+    if m.get("type") == "tag_cmd":
+        cmd = m.get("cmd")
+        if udp_transport is None or not tag_ip or not isinstance(cmd, dict):
+            print("CMD not sent: no tag packet received yet", flush=True)
+            return
+        udp_transport.sendto(json.dumps(cmd, separators=(",", ":")).encode(), (tag_ip, cmd_port))
+        print(f"CMD TX | {cmd}", flush=True)
+        return
     try:
         aid = int(m.get("anchor"))
     except (TypeError, ValueError):
@@ -89,6 +98,11 @@ def broadcast(msg):
 
 def ingest(pkt, ip=None):
     """Handle one decoded tag packet."""
+    global tag_ip
+    tag_ip = ip or tag_ip
+    if pkt.get("survey"):
+        broadcast({**pkt, "type": "survey"})
+        return
     try:
         aid = int(pkt["anchor"])
         seq = int(pkt.get("seq", 0))

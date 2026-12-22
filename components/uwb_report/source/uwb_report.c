@@ -38,6 +38,9 @@ typedef struct {
     bool valid;
     uint32_t range_ok;
     uint32_t range_bad;
+    bool survey; /* anchor_id/tag_id hold the pair i/j */
+    uint16_t dly_i;
+    uint16_t dly_j;
 } report_item_t;
 
 static QueueHandle_t s_queue;
@@ -83,6 +86,15 @@ static void on_range(const uwb_range_t *range)
     (void)xQueueSend(s_queue, &item, 0);
 }
 
+static void on_survey(uint16_t i, uint16_t j, float m, uint16_t dly_i, uint16_t dly_j)
+{
+    report_item_t item = {
+        .survey = true, .anchor_id = i, .tag_id = j,
+        .distance_m = m, .dly_i = dly_i, .dly_j = dly_j,
+    };
+    (void)xQueueSend(s_queue, &item, 0);
+}
+
 static void report_task(void *arg)
 {
     (void)arg;
@@ -108,6 +120,15 @@ static void report_task(void *arg)
                 vTaskDelay(pdMS_TO_TICKS(500));
                 continue;
             }
+        }
+
+        if (item.survey) {
+            const int n = snprintf(buf, sizeof(buf),
+                                   "{\"survey\":1,\"i\":%u,\"j\":%u,\"dist\":%.3f,\"dly_i\":%u,\"dly_j\":%u}",
+                                   (unsigned)item.anchor_id, (unsigned)item.tag_id,
+                                   (double)item.distance_m, (unsigned)item.dly_i, (unsigned)item.dly_j);
+            (void)sendto(sock, buf, n, 0, (struct sockaddr *)&s_dest, sizeof(s_dest));
+            continue;
         }
 
         char dist[16];
@@ -187,6 +208,18 @@ static float cmd_number(const char *msg, const char *key, float fallback)
 
 static void handle_cmd(const char *msg)
 {
+    if (strstr(msg, "\"survey\"") != NULL) {
+        uwb_poc_set_survey(cmd_number(msg, "\"on\"", 0.0f) > 0.5f);
+        return;
+    }
+    if (strstr(msg, "\"setdly\"") != NULL) {
+        const float node = cmd_number(msg, "\"anchor\"", -1.0f);
+        const float dly = cmd_number(msg, "\"dly\"", 0.0f);
+        if (node >= 0.0f && node <= REPORT_MAX_ANCHORS && dly >= 15000.0f && dly <= 18000.0f) {
+            uwb_poc_queue_delay((uint16_t)node, (uint16_t)dly);
+        }
+        return;
+    }
     const float a = cmd_number(msg, "\"anchor\"", 1.0f);
     if (!(a >= 1.0f && a <= REPORT_MAX_ANCHORS)) {
         return;
@@ -383,5 +416,6 @@ esp_err_t uwb_report_start(void)
         ESP_LOGW(TAG, "command task not started, dashboard cannot set the true distance");
     }
 
+    (void)uwb_poc_set_survey_callback(on_survey);
     return uwb_poc_set_range_callback(on_range);
 }

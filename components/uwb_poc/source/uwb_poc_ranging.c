@@ -5,6 +5,7 @@
 
 #include "deca_device_api.h"
 #include "esp_log.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -26,13 +27,25 @@ static uwb_role_t s_ranging_role = UWB_ROLE_TAG;
  * 0 = no anchor heard yet. Written by the ranging task only. */
 static uint16_t s_last_anchor_id;
 
+/* Written from the command task, consumed by the ranging task. Off at boot. */
+static volatile bool s_survey_on;
+static volatile uint16_t s_pending_dly[UWB_POC_ANCHOR_COUNT + 1];
+static volatile uwb_survey_cb_t s_survey_cb;
+
 #define UWB_FRAME_MAGIC0 0x4DU
 #define UWB_FRAME_MAGIC1 0x55U
 #define UWB_FRAME_TYPE_POLL 0x01U
 #define UWB_FRAME_TYPE_RESP 0x02U
 #define UWB_FRAME_TYPE_FINAL 0x03U
 #define UWB_FRAME_TYPE_REQ 0x04U   /* tag -> one anchor: "your turn" */
+#define UWB_FRAME_TYPE_SURVEY 0x05U /* tag -> anchor: range the anchor in ARG */
+#define UWB_FRAME_TYPE_REPORT 0x06U /* anchor -> tag: survey result */
+#define UWB_FRAME_TYPE_SETDLY 0x07U /* tag -> anchor: store the delay in ARG */
 #define UWB_FRAME_HEADER_LEN 8U
+#define UWB_FRAME_CMD_LEN 10U
+#define UWB_FRAME_REPORT_LEN 16U
+#define UWB_FRAME_IDX_ARG 8U
+#define UWB_SURVEY_WAIT_MS 40U
 #define UWB_FRAME_RESP_LEN 11U
 #define UWB_FRAME_FINAL_LEN 22U
 #define UWB_FRAME_IDX_MAGIC0 0U
@@ -447,9 +460,9 @@ static bool uwb_wait_for_rx(uint32_t *status_out)
 
 /* Anchor: listen until the tag asks for this anchor. Everything else on air
  * (other anchors' exchanges) is ignored without counting an error. */
-static bool uwb_anchor_wait_for_req(uint8_t *seq)
+static bool uwb_anchor_wait_for_req(uint8_t *seq, uint8_t *type, uint16_t *arg)
 {
-    uint8_t req[UWB_FRAME_HEADER_LEN] = {0};
+    uint8_t req[UWB_FRAME_CMD_LEN] = {0};
 
     uwb_clear_events();
     dwt_setrxtimeout(UWB_RX_TIMEOUT_UUS);
@@ -468,12 +481,17 @@ static bool uwb_anchor_wait_for_req(uint8_t *seq)
     dwt_readrxdata(req, sizeof(req), 0);
     dwt_writesysstatuslo(status & SYS_STATUS_ALL_RX_GOOD);
 
-    if (!uwb_frame_matches(req, UWB_FRAME_TYPE_REQ, req[UWB_FRAME_IDX_SEQ]) ||
+    if (!uwb_frame_matches(req, req[UWB_FRAME_IDX_TYPE], req[UWB_FRAME_IDX_SEQ]) ||
+        (req[UWB_FRAME_IDX_TYPE] != UWB_FRAME_TYPE_REQ &&
+         req[UWB_FRAME_IDX_TYPE] != UWB_FRAME_TYPE_SURVEY &&
+         req[UWB_FRAME_IDX_TYPE] != UWB_FRAME_TYPE_SETDLY) ||
         uwb_frame_get_u16(req, UWB_FRAME_IDX_ANCHOR_ID) != UWB_POC_DEFAULT_NODE_ID) {
         return false;
     }
 
     *seq = req[UWB_FRAME_IDX_SEQ];
+    *type = req[UWB_FRAME_IDX_TYPE];
+    *arg = uwb_frame_get_u16(req, UWB_FRAME_IDX_ARG);
     return true;
 }
 
@@ -481,6 +499,27 @@ static bool uwb_anchor_wait_for_req(uint8_t *seq)
  * Anchor: when asked by the tag, sends Poll, receives Resp, sends a delayed
  * Final with its three timestamps. The distance is computed by the tag.
  */
+static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
+                         float *out_m, uint16_t *out_peer_dly);
+
+/* Anchor: act as the tag toward another anchor and send the result to the tag. */
+static void uwb_anchor_survey(uint16_t peer, uint8_t seq)
+{
+    float m = 0.0f;
+    uint16_t peer_dly = 0;
+    if (!uwb_exchange(peer, seq, true, &m, &peer_dly)) {
+        return;
+    }
+    uint8_t rep[UWB_FRAME_REPORT_LEN] = {0};
+    uwb_frame_init(rep, UWB_FRAME_TYPE_REPORT, seq, 0, UWB_POC_DEFAULT_NODE_ID);
+    uwb_frame_put_u32(rep, 8U, (uint32_t)(m * 1000.0f));
+    uwb_frame_put_u16(rep, 12U, uwb_poc_cal_delay());
+    uwb_frame_put_u16(rep, 14U, peer_dly);
+    esp_rom_delay_us(1500); /* let the tag get back into RX */
+    uwb_clear_events();
+    (void)uwb_send_frame(rep, sizeof(rep), DWT_START_TX_IMMEDIATE);
+}
+
 static void uwb_anchor_step(void)
 {
     uint8_t poll[UWB_FRAME_HEADER_LEN] = {0};
@@ -488,7 +527,17 @@ static void uwb_anchor_step(void)
     uint8_t final[UWB_FRAME_FINAL_LEN] = {0};
     uint8_t seq = 0;
 
-    if (!uwb_anchor_wait_for_req(&seq)) {
+    uint8_t type = 0;
+    uint16_t arg = 0;
+    if (!uwb_anchor_wait_for_req(&seq, &type, &arg)) {
+        return;
+    }
+    if (type == UWB_FRAME_TYPE_SURVEY) {
+        uwb_anchor_survey(arg, seq);
+        return;
+    }
+    if (type == UWB_FRAME_TYPE_SETDLY) {
+        uwb_poc_cal_follower_on_resp(arg, UWB_CAL_FLAG_APPLY | UWB_CAL_FLAG_SAVE);
         return;
     }
 
@@ -580,7 +629,8 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, seq)) {
  * after a completed exchange. A silent anchor costs one RX timeout and is not
  * reported.
  */
-static bool uwb_tag_step(uint16_t target, uint8_t seq)
+static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
+                         float *out_m, uint16_t *out_peer_dly)
 {
     uint8_t req[UWB_FRAME_HEADER_LEN] = {0};
     uint8_t poll[UWB_FRAME_HEADER_LEN] = {0};
@@ -625,7 +675,9 @@ static bool uwb_tag_step(uint16_t target, uint8_t seq)
     {
         uint16_t cmd_dly = 0;
         uint8_t cmd_flags = 0;
-        uwb_poc_cal_resp_fields(target, &cmd_dly, &cmd_flags);
+        if (!survey) {
+            uwb_poc_cal_resp_fields(target, &cmd_dly, &cmd_flags);
+        }
         uwb_frame_put_u16(resp, UWB_FRAME_IDX_CMD_DLY, cmd_dly);
         resp[UWB_FRAME_IDX_CMD_FLAGS] = cmd_flags;
     }
@@ -637,7 +689,7 @@ static bool uwb_tag_step(uint16_t target, uint8_t seq)
     if (!uwb_send_frame(resp,
                         sizeof(resp),
                         DWT_START_TX_IMMEDIATE | DWT_RESPONSE_EXPECTED)) {
-        uwb_poc_ranging_set_invalid();
+        if (!survey) uwb_poc_ranging_set_invalid();
         return false;
     }
 
@@ -660,7 +712,7 @@ static bool uwb_tag_step(uint16_t target, uint8_t seq)
              final[4], final[5], final[6], final[7]);
 
     uwb_poc_diag_inc_rx_error();
-    uwb_poc_ranging_set_invalid();
+    if (!survey) uwb_poc_ranging_set_invalid();
     return false;
 }
 
@@ -676,8 +728,8 @@ static bool uwb_tag_step(uint16_t target, uint8_t seq)
     const double denominator = ra + rb + da + db;
 
     if (denominator <= 0.0) {
-        uwb_poc_cal_controller_update(target, false, 0.0f, peer_dly);
-        uwb_poc_ranging_set_invalid();
+        if (!survey) uwb_poc_cal_controller_update(target, false, 0.0f, peer_dly);
+        if (!survey) uwb_poc_ranging_set_invalid();
         return false;
     }
 
@@ -685,11 +737,11 @@ static bool uwb_tag_step(uint16_t target, uint8_t seq)
     const float distance_m = (float)(tof_dtu * DWT_TIME_UNITS * UWB_SPEED_OF_LIGHT_MPS);
 
     /* Calibration needs the raw value even when a wrong delay makes it slightly negative. */
-    uwb_poc_cal_controller_update(target, distance_m > -20.0f && distance_m <= 200.0f, distance_m, peer_dly);
+    if (!survey) uwb_poc_cal_controller_update(target, distance_m > -20.0f && distance_m <= 200.0f, distance_m, peer_dly);
 
     if (distance_m < 0.0f || distance_m > 200.0f) {
         ESP_LOGW(TAG, "invalid range %.2f m", distance_m);
-        uwb_poc_ranging_set_invalid();
+        if (!survey) uwb_poc_ranging_set_invalid();
         return false;
     }
 
@@ -698,8 +750,83 @@ static bool uwb_tag_step(uint16_t target, uint8_t seq)
              target,
              distance_m);
     uwb_link_mark_good();
-    uwb_poc_ranging_set_latest(distance_m, true, target);
+    *out_m = distance_m;
+    *out_peer_dly = peer_dly;
+    if (!survey) uwb_poc_ranging_set_latest(distance_m, true, target);
     return true;
+}
+
+static bool uwb_tag_step(uint16_t target, uint8_t seq)
+{
+    float m = 0.0f;
+    uint16_t dly = 0;
+    return uwb_exchange(target, seq, false, &m, &dly);
+}
+
+/* Tag: ask anchor i to range anchor j, then wait for its REPORT. The tag
+ * overhears the anchors' own frames meanwhile and skips them. */
+static bool uwb_tag_survey(uint16_t i, uint16_t j, uint8_t seq)
+{
+    uint8_t cmd[UWB_FRAME_CMD_LEN] = {0};
+    uint8_t rep[UWB_FRAME_REPORT_LEN] = {0};
+
+    uwb_frame_init(cmd, UWB_FRAME_TYPE_SURVEY, seq, UWB_POC_DEFAULT_NODE_ID, i);
+    uwb_frame_put_u16(cmd, UWB_FRAME_IDX_ARG, j);
+    uwb_clear_events();
+    dwt_setrxaftertxdelay(UWB_RX_AFTER_TX_DELAY_UUS);
+    dwt_setrxtimeout(UWB_RX_TIMEOUT_UUS);
+    if (!uwb_send_frame(cmd, sizeof(cmd), DWT_START_TX_IMMEDIATE | DWT_RESPONSE_EXPECTED)) {
+        return false;
+    }
+
+    const uint32_t start = uwb_port_get_time_ms();
+    while ((uwb_port_get_time_ms() - start) < UWB_SURVEY_WAIT_MS) {
+        uint32_t status = 0;
+        if (uwb_wait_for_rx(&status)) {
+            dwt_readrxdata(rep, sizeof(rep), 0);
+            dwt_writesysstatuslo(status & SYS_STATUS_ALL_RX_GOOD);
+            if (uwb_frame_matches(rep, UWB_FRAME_TYPE_REPORT, seq) &&
+                uwb_frame_get_u16(rep, UWB_FRAME_IDX_ANCHOR_ID) == i) {
+                uwb_survey_cb_t cb = s_survey_cb;
+                uwb_link_mark_good();
+                if (cb != NULL) {
+                    cb(i, j, (float)uwb_frame_get_u32(rep, 8U) / 1000.0f,
+                       uwb_frame_get_u16(rep, 12U), uwb_frame_get_u16(rep, 14U));
+                }
+                return true;
+            }
+        }
+        if (dwt_rxenable(DWT_START_RX_IMMEDIATE) != DWT_SUCCESS) {
+            return false;
+        }
+    }
+    return false;
+}
+
+/* Tag: deliver delays queued by the dashboard (index 0 = the tag itself). */
+static void uwb_tag_apply_delays(uint8_t *seq)
+{
+    for (uint16_t id = 0; id <= UWB_POC_ANCHOR_COUNT; ++id) {
+        const uint16_t dly = s_pending_dly[id];
+        if (dly == 0U) {
+            continue;
+        }
+        s_pending_dly[id] = 0;
+        uwb_poc_cal_reset(id);
+        if (id == 0U) {
+            uwb_poc_cal_follower_on_resp(dly, UWB_CAL_FLAG_APPLY | UWB_CAL_FLAG_SAVE);
+            continue;
+        }
+        /* No acknowledgement: send a few times. The next survey shows the value in use. */
+        for (int n = 0; n < 5; ++n) {
+            uint8_t cmd[UWB_FRAME_CMD_LEN] = {0};
+            uwb_frame_init(cmd, UWB_FRAME_TYPE_SETDLY, (*seq)++, UWB_POC_DEFAULT_NODE_ID, id);
+            uwb_frame_put_u16(cmd, UWB_FRAME_IDX_ARG, dly);
+            uwb_clear_events();
+            (void)uwb_send_frame(cmd, sizeof(cmd), DWT_START_TX_IMMEDIATE);
+            vTaskDelay(pdMS_TO_TICKS(30));
+        }
+    }
 }
 
 static void uwb_poc_ranging_task(void *arg)
@@ -710,11 +837,19 @@ static void uwb_poc_ranging_task(void *arg)
 
     uint8_t seq = 0;
     uint16_t target = 1;
+    unsigned pair = 0;
+    static const uint8_t pairs[3][2] = {{1, 2}, {1, 3}, {2, 3}};
     while (!s_ranging_stop_requested) {
         if (s_ranging_role == UWB_ROLE_ANCHOR) {
             uwb_anchor_step();
             uwb_health_check();
+        } else if (s_survey_on) {
+            uwb_tag_apply_delays(&seq);
+            (void)uwb_tag_survey(pairs[pair][0], pairs[pair][1], seq++);
+            pair = (pair + 1U) % 3U;
+            vTaskDelay(pdMS_TO_TICKS(UWB_POC_TAG_SLOT_GAP_MS));
         } else {
+            uwb_tag_apply_delays(&seq);
             const bool done = uwb_tag_step(target, seq++);
             target = (uint16_t)((target % UWB_POC_ANCHOR_COUNT) + 1U);
             vTaskDelay(done ? pdMS_TO_TICKS(UWB_POC_TAG_SLOT_GAP_MS) : 1);
@@ -814,6 +949,24 @@ esp_err_t uwb_poc_ranging_get_latest(uwb_range_t *range)
 esp_err_t uwb_poc_get_latest_range(uwb_range_t *range)
 {
     return uwb_poc_ranging_get_latest(range);
+}
+
+esp_err_t uwb_poc_set_survey_callback(uwb_survey_cb_t cb)
+{
+    s_survey_cb = cb;
+    return ESP_OK;
+}
+
+void uwb_poc_set_survey(bool on)
+{
+    s_survey_on = on;
+}
+
+void uwb_poc_queue_delay(uint16_t node, uint16_t dly)
+{
+    if (node <= UWB_POC_ANCHOR_COUNT) {
+        s_pending_dly[node] = dly;
+    }
 }
 
 esp_err_t uwb_poc_set_range_callback(uwb_poc_range_cb_t cb)

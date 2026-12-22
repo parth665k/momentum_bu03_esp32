@@ -31,6 +31,12 @@ esp_err_t uwb_poc_cal_stop(uint16_t anchor_id);
 esp_err_t uwb_poc_get_cal_for(uint16_t anchor_id, uwb_cal_t *cal);
 esp_err_t uwb_poc_get_cal(uwb_cal_t *cal);
 
+/* Anchor survey (tag). The callback runs in the ranging task and must not block. */
+typedef void (*uwb_survey_cb_t)(uint16_t i, uint16_t j, float m, uint16_t dly_i, uint16_t dly_j);
+esp_err_t uwb_poc_set_survey_callback(uwb_survey_cb_t cb);
+void uwb_poc_set_survey(bool on);
+void uwb_poc_queue_delay(uint16_t node, uint16_t dly); /* node 0 = tag, else anchor id */
+
 #ifdef __cplusplus
 }
 #endif
