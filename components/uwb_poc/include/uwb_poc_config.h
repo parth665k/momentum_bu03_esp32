@@ -55,7 +55,7 @@
 #define UWB_NODE_ANCHOR2 2
 #define UWB_NODE_ANCHOR3 3
 
-#define UWB_POC_NODE UWB_NODE_ANCHOR3 /* or UWB_NODE_ANCHOR1/2/3 for anchors */
+#define UWB_POC_NODE UWB_NODE_TAG /* or UWB_NODE_ANCHOR1/2/3 for anchors */
 
 #if UWB_POC_NODE == UWB_NODE_TAG
 #define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG
@@ -94,7 +94,7 @@
 #define UWB_POC_WIFI_PASSWORD ""               /* empty = open network */
 #endif
 #ifndef UWB_POC_SERVER_IP
-#define UWB_POC_SERVER_IP "192.168.1.6"       /* laptop running dashboard/server.py */
+#define UWB_POC_SERVER_IP "192.168.1.9"       /* laptop running dashboard/server.py */
 #endif
 #ifndef UWB_POC_SERVER_PORT
 #define UWB_POC_SERVER_PORT 4210               /* tag sends reports here */
