@@ -91,7 +91,7 @@
 #define UWB_POC_WIFI_SSID "Airtel_Momentum"             /* 2.4 GHz network only */
 #endif
 #ifndef UWB_POC_WIFI_PASSWORD
-#define UWB_POC_WIFI_PASSWORD "India@123"               /* empty = open network */
+#define UWB_POC_WIFI_PASSWORD ""               /* empty = open network */
 #endif
 #ifndef UWB_POC_SERVER_IP
 #define UWB_POC_SERVER_IP "192.168.1.6"       /* laptop running dashboard/server.py */
