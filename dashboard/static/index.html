@@ -66,12 +66,16 @@ dialog#calDialog::backdrop{background:rgba(0,0,0,.65)}
 #calDialog #calPanel{margin:0;padding:16px}
 .dlghead{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}
 .dlghead h3{margin:0}
+dialog#tagDialog{background:#0f1318;color:var(--txt);border:0;padding:12px;margin:0;width:100vw;height:100vh;max-width:100vw;max-height:100vh;box-sizing:border-box}
+dialog#tagDialog[open]{display:flex;flex-direction:column;gap:8px}
+#tagCv{flex:1;width:100%;min-height:0}
 </style>
 </head>
 <body>
 <header>
   <h1>UWB distance</h1>
   <div class="hdr-right">
+    <button type="button" id="tagOpen" class="hbtn">Tag view</button>
     <button type="button" id="calOpen" class="hbtn">Delay calibration</button>
     <span id="conn" class="pill">connecting...</span>
   </div>
@@ -102,6 +106,11 @@ dialog#calDialog::backdrop{background:rgba(0,0,0,.65)}
   </table>
   </div>
 </div></dialog>
+
+<dialog id="tagDialog">
+  <div class="dlghead"><span id="tagNote"></span><button type="button" id="tagClose" class="hbtn">Close</button></div>
+  <canvas id="tagCv"></canvas>
+</dialog>
 
 <div class="grid2">
   <div class="panel">
@@ -403,6 +412,42 @@ function fit(cv) {
   return {g, w, h};
 }
 
+// Fixed frame around the anchors, with room for a tag moving outside them.
+function anchorBounds(list) {
+  const pts = list.map(a => anchorPos(a.id));
+  if (!pts.length) return {minX: -1, maxX: 4, minY: -1, maxY: 4};
+  const xs = pts.map(p => p.x), ys = pts.map(p => p.y);
+  const m = Math.max(1, 0.35 * Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys)));
+  return {minX: Math.floor(Math.min(...xs) - m), maxX: Math.ceil(Math.max(...xs) + m),
+          minY: Math.floor(Math.min(...ys) - m), maxY: Math.ceil(Math.max(...ys) + m)};
+}
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+// Anchors and tag only.
+function drawTagView(list, est) {
+  const {g, w, h} = fit(tagCv);
+  const b = anchorBounds(list), pad = 24;
+  const sc = Math.min((w - 2 * pad) / (b.maxX - b.minX), (h - 2 * pad) / (b.maxY - b.minY));
+  const ox = (w - (b.maxX - b.minX) * sc) / 2, oy = (h - (b.maxY - b.minY) * sc) / 2;
+  const X = x => ox + (x - b.minX) * sc, Y = y => oy + (b.maxY - y) * sc;
+  g.font = "14px system-ui"; g.textAlign = "center";
+  for (const a of list) {
+    const p = anchorPos(a.id);
+    g.fillStyle = a.live ? color(a.id) : "#8b97a6";
+    g.fillRect(X(p.x) - 8, Y(p.y) - 8, 16, 16);
+    g.fillText(a.live ? `A${a.id}` : `A${a.id} offline`, X(p.x), Y(p.y) - 14);
+  }
+  let note = "Waiting for a position. 3 live anchors are needed.";
+  if (list.some(a => anchorPos(a.id).isDefault)) note = "Set every anchor position first.";
+  else if (est && est.kind === "fix") {
+    const p = est.pts[0], x = clamp(p.x, b.minX, b.maxX), y = clamp(p.y, b.minY, b.maxY);
+    g.beginPath(); g.arc(X(x), Y(y), 11, 0, Math.PI * 2); g.fillStyle = "#ffffff"; g.fill();
+    g.fillText("TAG", X(x), Y(y) - 18);
+    note = `Tag at (${p.x.toFixed(2)}, ${p.y.toFixed(2)}) m` + (x !== p.x || y !== p.y ? ", outside the map" : "");
+  }
+  tagNote.textContent = note;
+}
+
 function drawMap(list) {
   const {g, w, h} = fit(mapCv);
   const liveList = list.filter(a => a.live).map(a => {
@@ -429,14 +474,8 @@ function drawMap(list) {
   } else txt = "Circles do not meet. Check the anchor positions you entered.";
   readoutEl.textContent = txt;
 
-  // view bounds (equal scale on both axes)
-  const xs = [], ys = [];
-  for (const a of list) { const p = anchorPos(a.id); xs.push(p.x); ys.push(p.y); }
-  for (const q of liveList) { xs.push(q.x - q.d, q.x + q.d); ys.push(q.y - q.d, q.y + q.d); }
-  if (est) for (const p of est.pts) { xs.push(p.x); ys.push(p.y); }
-  if (!xs.length) { xs.push(-1, 4); ys.push(-1, 4); }
-  const minX = Math.floor(Math.min(...xs) - 0.5), maxX = Math.ceil(Math.max(...xs) + 0.5);
-  const minY = Math.floor(Math.min(...ys) - 0.5), maxY = Math.ceil(Math.max(...ys) + 0.5);
+  // view bounds: anchors only, so the map never moves with the tag
+  const {minX, maxX, minY, maxY} = anchorBounds(list);
   const L = 36, R = 10, T = 8, B = 22, pw = w - L - R, ph = h - T - B;
   const sc = Math.min(pw / (maxX - minX), ph / (maxY - minY));
   const ox = L + (pw - (maxX - minX) * sc) / 2, oy = T + (ph - (maxY - minY) * sc) / 2;
@@ -490,7 +529,7 @@ function drawMap(list) {
   // tag
   if (est) {
     if (est.kind === "fix") {
-      const p = est.pts[0], px = X(p.x), py = Y(p.y);
+      const p = est.pts[0], px = X(clamp(p.x, minX, maxX)), py = Y(clamp(p.y, minY, maxY));
       g.beginPath(); g.arc(px, py, 7, 0, Math.PI * 2); g.fillStyle = "#ffffff"; g.fill();
       g.strokeStyle = "#0f1318"; g.lineWidth = 2; g.stroke();
       g.fillStyle = "#e7ecf2"; g.fillText(`TAG (${p.x.toFixed(2)}, ${p.y.toFixed(2)})`, px, py - 13);
@@ -503,6 +542,7 @@ function drawMap(list) {
       }
     }
   }
+  if (tagDialog.open) drawTagView(list, est);
 }
 
 function drawChart(list, now) {
@@ -638,6 +678,11 @@ calDialog.addEventListener("click", e => { if (e.target === calDialog) calDialog
 renderAnchorControls();
 setInterval(render, 100);
 connect();
+const tagDialog = document.getElementById("tagDialog");
+const tagCv = document.getElementById("tagCv");
+const tagNote = document.getElementById("tagNote");
+document.getElementById("tagOpen").addEventListener("click", () => tagDialog.showModal());
+document.getElementById("tagClose").addEventListener("click", () => tagDialog.close());
 </script>
 </body>
 </html>
