@@ -28,6 +28,9 @@ Commands sent back to the tag (UDP, port --cmd-port, from the browser):
   {"cmd":"target","anchor":2,"dist":1.5}   true distance in metres, tag starts tuning
   {"cmd":"stop","anchor":2}                stop tuning, keep the delays as they are
 """
+import threading
+import sys
+import csv
 import argparse
 import asyncio
 import json
@@ -60,6 +63,12 @@ def send_cmd(aid, cmd):
 
 def handle_ws(m):
     """Message from the browser."""
+    global log_label
+    if m.get("type") == "label":
+        log_label = str(m.get("label", "")).strip()
+        print(f"LABEL = {log_label!r}", flush=True)
+        broadcast({"type": "label", "label": log_label})
+        return
     if m.get("type") == "tag_cmd":
         cmd = m.get("cmd")
         if udp_transport is None or not tag_ip or not isinstance(cmd, dict):
@@ -96,6 +105,29 @@ def broadcast(msg):
         asyncio.ensure_future(safe_send(ws, text))
 
 
+# NLOS log: one CSV row per reading. Type a note + Enter in this terminal to
+# label the rows that follow, e.g. "A1 person, true 2.50".
+LOG_PATH = Path(__file__).with_name("range_log.csv")
+LOG_FIELDS = ["anchor", "seq", "dist", "nlos", "gap_db", "pp_fp", "raw", "outlier", "gate"]
+log_label = ""
+
+
+def log_row(pkt):
+    new = not LOG_PATH.exists()
+    with LOG_PATH.open("a", newline="", encoding="utf-8") as fh:
+        w = csv.writer(fh)
+        if new:
+            w.writerow(["time", *LOG_FIELDS, "label"])
+        w.writerow([f"{time.time():.3f}", *(pkt.get(k) for k in LOG_FIELDS), log_label])
+
+
+def read_labels():
+    global log_label
+    for line in sys.stdin:
+        log_label = line.strip()
+        print(f"LABEL = {log_label!r}", flush=True)
+
+
 def ingest(pkt, ip=None):
     """Handle one decoded tag packet."""
     global tag_ip
@@ -108,12 +140,13 @@ def ingest(pkt, ip=None):
         seq = int(pkt.get("seq", 0))
     except (KeyError, TypeError, ValueError):
         return
+    log_row(pkt)
     dist = pkt.get("dist")
     dist = float(dist) if isinstance(dist, (int, float)) else None
     now = time.time()
     print(
     f"UDP RX | source={ip} | anchor={aid} | tag={pkt.get('tag')} "
-    f"| seq={seq} | distance={dist}",
+    f"| seq={seq} | distance={dist} | nlos={pkt.get('nlos')} | outlier={pkt.get('outlier')}",
     flush=True
     )
     s = state.setdefault(
@@ -129,6 +162,7 @@ def ingest(pkt, ip=None):
         ip=ip,
         tag=pkt.get("tag"),
         dist=dist,
+        nlos=pkt.get("nlos"),
         t=now,
         range_ok=pkt.get("range_ok"),
         range_bad=pkt.get("range_bad"),
@@ -147,6 +181,7 @@ def ingest(pkt, ip=None):
             "anchor": aid,
             "tag": s["tag"],
             "dist": dist,
+            "nlos": s["nlos"],
             "lost": s["lost"],
             "range_ok": s["range_ok"],
             "range_bad": s["range_bad"],
@@ -155,6 +190,7 @@ def ingest(pkt, ip=None):
             "cal": s["cal"],
             "target": s["target"],
             "cal_avg": s["cal_avg"],
+            "gate": pkt.get("gate"),
             "ip": ip,
         }
     )
@@ -164,9 +200,11 @@ def snapshot():
     now = time.time()
     return {
         "type": "snapshot",
+        "label": log_label,
         "anchors": {
             str(a): {
                 "dist": s.get("dist"),
+                "nlos": s.get("nlos"),
                 "age": now - s["t"],
                 "lost": s["lost"],
                 "range_ok": s.get("range_ok"),
@@ -244,6 +282,7 @@ async def main():
 
 
 if __name__ == "__main__":
+    threading.Thread(target=read_labels, daemon=True).start()
     try:
         asyncio.run(main())
     except KeyboardInterrupt:

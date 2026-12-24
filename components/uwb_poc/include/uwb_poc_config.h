@@ -55,7 +55,7 @@
 #define UWB_NODE_ANCHOR2 2
 #define UWB_NODE_ANCHOR3 3
 
-#define UWB_POC_NODE UWB_NODE_TAG /* or UWB_NODE_ANCHOR1/2/3 for anchors */
+#define UWB_POC_NODE UWB_NODE_ANCHOR3 /* or UWB_NODE_ANCHOR1/2/3 for anchors */
 
 #if UWB_POC_NODE == UWB_NODE_TAG
 #define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG
@@ -102,6 +102,17 @@
 #ifndef UWB_POC_CMD_PORT
 #define UWB_POC_CMD_PORT 4211                  /* tag listens here; match --cmd-port */
 #endif
+
+/* NLOS score: 0 at or below LOS_DB, 1 at or above NLOS_DB. Logged only. */
+#define UWB_POC_NLOS_GAP_LOS_DB 6.0f
+#define UWB_POC_NLOS_GAP_NLOS_DB 10.0f
+
+/* Outlier gate: flags a jump the tag could not have made. When switched on
+ * (dashboard button), flagged ranges are sent as dist=null, raw is kept. */
+#define UWB_POC_GATE_DEFAULT_ON 0
+#define UWB_POC_GATE_MAX_SPEED_MPS 2.0f
+#define UWB_POC_GATE_MARGIN_M 0.3f
+#define UWB_POC_GATE_RECOVER 5 /* flagged readings that agree = real change */
 
 #define UWB_POC_ANCHOR_COUNT 3      /* the tag ranges anchors 1..3 in turn */
 #define UWB_POC_MAX_ANCHORS 8

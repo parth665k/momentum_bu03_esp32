@@ -38,6 +38,9 @@ typedef struct {
     bool valid;
     uint32_t range_ok;
     uint32_t range_bad;
+    float nlos, gap_db, pp_fp;
+    float raw_m;
+    bool outlier, gate_on;
     bool survey; /* anchor_id/tag_id hold the pair i/j */
     uint16_t dly_i;
     uint16_t dly_j;
@@ -50,6 +53,49 @@ static uint32_t s_seq[REPORT_MAX_ANCHORS];
 static uint32_t s_ok[REPORT_MAX_ANCHORS];
 static uint32_t s_bad[REPORT_MAX_ANCHORS];
 static struct sockaddr_in s_dest;
+
+/* GATE BEGIN */
+typedef struct {
+    float m;
+    uint32_t ms;
+} gate_point_t;
+
+typedef struct {
+    gate_point_t ref, run; /* last accepted, last flagged */
+    bool has_ref;
+    unsigned n;            /* flagged readings in a row that agree */
+} gate_t;
+
+static gate_t s_gate[REPORT_MAX_ANCHORS];
+static volatile bool s_gate_on = UWB_POC_GATE_DEFAULT_ON;
+
+static bool gate_near(const gate_point_t *prev, float m, uint32_t ms)
+{
+    float dt = (float)(ms - prev->ms) / 1000.0f;
+    if (dt > 1.0f) {
+        dt = 1.0f;
+    }
+    const float diff = m - prev->m;
+    return (diff < 0.0f ? -diff : diff) <=
+           UWB_POC_GATE_MARGIN_M + UWB_POC_GATE_MAX_SPEED_MPS * dt;
+}
+
+static bool gate_is_outlier(gate_t *g, float m, uint32_t ms)
+{
+    const gate_point_t now = { m, ms };
+    if (g->has_ref && !gate_near(&g->ref, m, ms)) {
+        g->n = (g->n > 0U && gate_near(&g->run, m, ms)) ? g->n + 1U : 1U;
+        g->run = now;
+        if (g->n < UWB_POC_GATE_RECOVER) {
+            return true;
+        }
+    }
+    g->ref = now;
+    g->has_ref = true;
+    g->n = 0U;
+    return false;
+}
+/* GATE END */
 
 /* Runs in the ranging task. Must never block. */
 static void on_range(const uwb_range_t *range)
@@ -71,6 +117,10 @@ static void on_range(const uwb_range_t *range)
         s_bad[i]++;
     }
 
+    const bool gate_on = s_gate_on;
+    const bool outlier = range->valid &&
+        gate_is_outlier(&s_gate[i], range->distance_m, range->timestamp_ms);
+
     report_item_t item = {
         .seq = s_seq[i]++,
         .range_ok = s_ok[i],
@@ -78,7 +128,13 @@ static void on_range(const uwb_range_t *range)
         .anchor_id = range->anchor_id,
         .tag_id = range->tag_id,
         .distance_m = range->distance_m,
-        .valid = range->valid,
+        .raw_m = range->distance_m,
+        .valid = range->valid && !(gate_on && outlier),
+        .outlier = outlier,
+        .gate_on = gate_on,
+        .nlos = range->nlos,
+        .gap_db = range->gap_db,
+        .pp_fp = range->pp_fp,
     };
 
     /* No waiting. If the queue is full the packet is dropped, and the
@@ -101,7 +157,7 @@ static void report_task(void *arg)
 
     int sock = -1;
     uint32_t last_err_ms = 0;
-    char buf[288];
+    char buf[448];
 
     for (;;) {
         report_item_t item;
@@ -138,6 +194,11 @@ static void report_task(void *arg)
             snprintf(dist, sizeof(dist), "null");
         }
 
+        char raw[16] = "null";
+        if (item.valid || item.outlier) {
+            snprintf(raw, sizeof(raw), "%.3f", (double)item.raw_m);
+        }
+
         uwb_cal_t cal = {0};
         (void)uwb_poc_get_cal_for(item.anchor_id, &cal);
         char dly_a[16];
@@ -161,11 +222,18 @@ static void report_task(void *arg)
             snprintf(cal_avg, sizeof(cal_avg), "null");
         }
 
+        char quality[64] = "\"nlos\":null,\"gap_db\":null,\"pp_fp\":null";
+        if (item.nlos >= 0.0f) {
+            snprintf(quality, sizeof(quality), "\"nlos\":%.2f,\"gap_db\":%.1f,\"pp_fp\":%.1f",
+                     (double)item.nlos, (double)item.gap_db, (double)item.pp_fp);
+        }
+
         int len = snprintf(buf, sizeof(buf),
                            "{\"anchor\":%u,\"tag\":%u,\"seq\":%lu,\"dist\":%s,"
                            "\"range_ok\":%lu,\"range_bad\":%lu,"
                            "\"dly_a\":%s,\"dly_t\":%u,\"cal\":%u,"
-                           "\"target\":%s,\"cal_avg\":%s}",
+                           "\"target\":%s,\"cal_avg\":%s,%s,"
+                           "\"raw\":%s,\"outlier\":%u,\"gate\":%u}",
                            (unsigned)item.anchor_id,
                            (unsigned)item.tag_id,
                            (unsigned long)item.seq,
@@ -176,7 +244,11 @@ static void report_task(void *arg)
                            (unsigned)cal.own_dly,
                            (unsigned)cal.state,
                            target,
-                           cal_avg);
+                           cal_avg,
+                           quality,
+                           raw,
+                           (unsigned)item.outlier,
+                           (unsigned)item.gate_on);
         if (len <= 0 || len >= (int)sizeof(buf)) {
             continue;
         }
@@ -197,6 +269,7 @@ static void report_task(void *arg)
  * Commands from the dashboard (UDP, JSON), accepted only from the server IP:
  *   {"cmd":"target","anchor":2,"dist":1.500}  start tuning that anchor
  *   {"cmd":"stop","anchor":2}                 stop tuning, keep current delays
+ *   {"cmd":"gate","on":1}                     outlier gate on/off
  * "anchor" defaults to 1.
  */
 static float cmd_number(const char *msg, const char *key, float fallback)
@@ -208,6 +281,10 @@ static float cmd_number(const char *msg, const char *key, float fallback)
 
 static void handle_cmd(const char *msg)
 {
+    if (strstr(msg, "\"gate\"") != NULL) {
+        s_gate_on = cmd_number(msg, "\"on\"", 0.0f) > 0.5f;
+        return;
+    }
     if (strstr(msg, "\"survey\"") != NULL) {
         uwb_poc_set_survey(cmd_number(msg, "\"on\"", 0.0f) > 0.5f);
         return;

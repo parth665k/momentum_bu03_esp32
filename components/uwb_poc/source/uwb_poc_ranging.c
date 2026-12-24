@@ -1,3 +1,4 @@
+#include <math.h>
 #include "uwb_poc.h"
 
 #include <stdbool.h>
@@ -154,6 +155,47 @@ static uint64_t uwb_get_rx_timestamp_u64(void)
     return value;
 }
 
+typedef struct {
+    float gap_db;
+    float pp_fp;
+} uwb_rx_quality_t;
+
+/* Worst of the two frames of the last exchange; gap_db < 0 = none. */
+static uwb_rx_quality_t s_quality = { -1.0f, 0.0f };
+
+/* Call right after a good RX, before the receiver is re-enabled. */
+static void uwb_read_rx_quality(void)
+{
+    dwt_nlos_alldiag_t d = { .diag_type = IPATOV };
+    dwt_nlos_ipdiag_t ip = { 0 };
+    if (dwt_nlos_alldiag(&d) != DWT_SUCCESS) {
+        return;
+    }
+    dwt_nlos_ipdiag(&ip);
+
+    /* F1..F3 have 2 fraction bits. N, D and A cancel in (RX - first path). */
+    const float f1 = d.F1 / 4.0f, f2 = d.F2 / 4.0f, f3 = d.F3 / 4.0f;
+    const float fp = f1 * f1 + f2 * f2 + f3 * f3;
+    if (fp <= 0.0f || d.cir_power == 0U) {
+        return;
+    }
+    const float gap = 10.0f * log10f((float)d.cir_power * 2097152.0f / fp);
+    if (gap > s_quality.gap_db) {
+        s_quality.gap_db = gap;
+        s_quality.pp_fp = ((float)ip.index_pp_u32 - (float)ip.index_fp_u32) / 64.0f;
+    }
+}
+
+static float uwb_nlos_score(float gap_db)
+{
+    if (gap_db < 0.0f) {
+        return -1.0f;
+    }
+    const float p = (gap_db - UWB_POC_NLOS_GAP_LOS_DB) /
+                    (UWB_POC_NLOS_GAP_NLOS_DB - UWB_POC_NLOS_GAP_LOS_DB);
+    return p < 0.0f ? 0.0f : (p > 1.0f ? 1.0f : p);
+}
+
 static void uwb_poc_ranging_set_latest(float distance_m, bool valid, uint16_t anchor_id)
 {
     uwb_range_t snapshot;
@@ -164,6 +206,9 @@ static void uwb_poc_ranging_set_latest(float distance_m, bool valid, uint16_t an
     s_latest_range.distance_m = distance_m;
     s_latest_range.timestamp_ms = uwb_port_get_time_ms();
     s_latest_range.valid = valid;
+    s_latest_range.gap_db = s_quality.gap_db;
+    s_latest_range.pp_fp = s_quality.pp_fp;
+    s_latest_range.nlos = uwb_nlos_score(s_quality.gap_db);
     snapshot = s_latest_range;
     uwb_poc_range_unlock();
 
@@ -638,6 +683,7 @@ static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
     uint8_t final[UWB_FRAME_FINAL_LEN] = {0};
 
     s_last_anchor_id = target;
+    s_quality = (uwb_rx_quality_t){ -1.0f, 0.0f };
     uwb_frame_init(req, UWB_FRAME_TYPE_REQ, seq, UWB_POC_DEFAULT_NODE_ID, target);
 
     uwb_clear_events();
@@ -658,6 +704,7 @@ static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
     const uint32_t poll_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);
 
     dwt_readrxdata(poll, sizeof(poll), 0);
+    uwb_read_rx_quality();
     dwt_writesysstatuslo(status & SYS_STATUS_ALL_RX_GOOD);
 
     if (!uwb_frame_matches(poll, UWB_FRAME_TYPE_POLL, seq) ||
@@ -701,6 +748,7 @@ static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
     const uint32_t final_rx_ts = dwt_readrxtimestamplo32(DWT_COMPAT_NONE);
 
     dwt_readrxdata(final, sizeof(final), 0);
+    uwb_read_rx_quality();
     dwt_writesysstatuslo(status & SYS_STATUS_ALL_RX_GOOD);
 
     if (!uwb_frame_matches(final, UWB_FRAME_TYPE_FINAL, seq) ||

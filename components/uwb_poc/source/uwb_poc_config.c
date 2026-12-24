@@ -109,6 +109,9 @@ esp_err_t uwb_poc_apply_default_config(void)
         return ESP_FAIL;
     }
 
+    /* Without this the first-path and power registers read 0. */
+    dwt_configciadiag(DW_CIA_DIAG_LOG_ALL);
+
     const uint16_t ant_dly = uwb_poc_cal_delay(); /* saved/tuned value, else the default */
     dwt_setrxantennadelay(ant_dly);
     dwt_settxantennadelay(ant_dly);

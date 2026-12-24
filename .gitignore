@@ -25,3 +25,4 @@ components/uwb_poc/include/uwb_poc_secrets.h
 build_*/
 sdkconfig.*
 fail_*.log
+dashboard/range_log.csv

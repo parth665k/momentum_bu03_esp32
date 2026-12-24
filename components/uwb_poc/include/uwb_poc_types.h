@@ -28,6 +28,9 @@ typedef struct {
     float distance_m;
     uint32_t timestamp_ms;
     bool valid;
+    float nlos;      /* 0 = clear, 1 = blocked, -1 = not available */
+    float gap_db;    /* total RX power minus first-path power */
+    float pp_fp;     /* peak index minus first-path index, CIR samples */
 } uwb_range_t;
 
 typedef struct {

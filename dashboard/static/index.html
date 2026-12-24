@@ -75,6 +75,9 @@ dialog#tagDialog[open]{display:flex;flex-direction:column;gap:8px}
 <header>
   <h1>UWB distance</h1>
   <div class="hdr-right">
+    <input id="testLabel" placeholder="e.g. person blocking A1, true 2.50" size="30">
+    <button type="button" id="testBtn" class="hbtn">Start test</button>
+    <button type="button" id="gateBtn" class="hbtn" disabled>Outlier gate: ?</button>
     <button type="button" id="tagOpen" class="hbtn">Tag view</button>
     <button type="button" id="calOpen" class="hbtn">Delay calibration</button>
     <span id="conn" class="pill">connecting...</span>
@@ -217,12 +220,14 @@ function get(id) {
   el.innerHTML =
     `<h2><span>Anchor ${id}</span><span class="st off">OFFLINE</span></h2>
      <div class="dist"><span class="dv">-</span> <small>m</small></div>
+     <div class="nl">NLOS -</div>
      <div class="meta"></div>
      <div class="pos">x <input type="number" step="0.01" class="px"> y <input type="number" step="0.01" class="py"> m</div>`;
   a.el = el;
   a.st = el.querySelector(".st");
   a.dv = el.querySelector(".dv");
   a.meta = el.querySelector(".meta");
+  a.nl = el.querySelector(".nl");
   a.px = el.querySelector(".px");
   a.py = el.querySelector(".py");
   const p = anchorPos(id);
@@ -297,6 +302,7 @@ function apply(a, m) {
   a.target = m.target ?? null;
   a.calAvg = m.cal_avg ?? null;
   a.dist = m.dist;
+  a.nlos = m.nlos ?? null;
   a.lost = m.lost || 0;
   a.ok = m.range_ok ?? 0;
   a.bad = m.range_bad ?? 0;
@@ -317,6 +323,14 @@ function connect() {
     const m = JSON.parse(e.data);
     const now = Date.now() / 1000;
     if (m.type === "survey") { onSurvey(m); return; }
+    if (m.type === "label" || m.type === "snapshot") {
+      const running = !!m.label;
+      document.getElementById("testBtn").textContent = running ? "Stop test" : "Start test";
+      const box = document.getElementById("testLabel");
+      box.disabled = running;
+      if (running) box.value = m.label;
+      if (m.type === "label") return;
+    }
     if (m.type === "snapshot") {
       for (const [k, s] of Object.entries(m.anchors)) {
         const id = Number(k);
@@ -327,6 +341,12 @@ function connect() {
         a.hist = s.hist.map(([age, d]) => [now - age, d]);
       }
     } else if (m.type === "reading") {
+      if (m.gate != null) {
+        const b = document.getElementById("gateBtn");
+        b.disabled = false;
+        b.textContent = "Outlier gate: " + (m.gate ? "on" : "off");
+        b.onclick = () => ws.send(JSON.stringify({ type: "tag_cmd", cmd: { cmd: "gate", on: m.gate ? 0 : 1 } }));
+      }
       const id = Number(m.anchor);
       if (!activeAnchors.has(id)) return;
       const a = get(id);
@@ -670,6 +690,10 @@ function render() {
     const s = off ? ["OFFLINE", "off"] : a.dist == null ? ["NO FIX", "nofix"] : ["LIVE", "live"];
     a.st.textContent = s[0]; a.st.className = "st " + s[1];
     a.dv.textContent = a.live ? a.dist.toFixed(2) : "-";
+    const n = off ? null : a.nlos;
+    a.nl.textContent = n == null ? "NLOS -" :
+      `NLOS ${n.toFixed(2)} ${n < 0.3 ? "clear" : n > 0.7 ? "blocked" : "uncertain"}`;
+    a.nl.style.color = n == null ? "" : n < 0.3 ? "#3fb950" : n > 0.7 ? "#f85149" : "#d29922";
     a.meta.textContent = `${a.stamps.length} Hz, lost ${a.lost}, ok ${a.ok} / bad ${a.bad}` + (a.ip ? `, tag ${a.ip}` : "");
     if (a.px.classList.contains("def")) anyDefault = true;
   }
@@ -679,6 +703,13 @@ function render() {
   drawMap(list);
   drawChart(list, now);
 }
+
+document.getElementById("testBtn").addEventListener("click", e => {
+  const start = e.target.textContent === "Start test";
+  const label = document.getElementById("testLabel").value.trim();
+  if (start && !label) { alert("Type what you are testing first."); return; }
+  sendWs({type: "label", label: start ? label : ""});
+});
 
 const calDialog = document.getElementById("calDialog");
 document.getElementById("calOpen").addEventListener("click", () => calDialog.showModal());
