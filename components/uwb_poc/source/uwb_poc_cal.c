@@ -41,6 +41,7 @@ static const char *TAG = "UWB_CAL";
 /* Own delay, TX and RX are kept equal. Written by the ranging task only. */
 static volatile uint16_t s_dly = UWB_POC_TX_ANT_DLY;
 static bool s_loaded;
+static uint16_t s_before_temp; /* delay to return to after logging mode, 0 = none */
 static uint16_t s_saved_dly; /* value in NVS, 0 = none */
 
 /* One calibration slot per anchor (index = anchor id - 1). */
@@ -147,6 +148,19 @@ static void save_own(void)
 
 void uwb_poc_cal_follower_on_resp(uint16_t cmd_dly, uint8_t flags)
 {
+    if ((flags & UWB_CAL_FLAG_TEMP) != 0U) { /* RAM only, never saved */
+        if (s_before_temp == 0U) {
+            s_before_temp = uwb_poc_cal_delay();
+        }
+        if (cmd_dly != s_dly) {
+            set_radio_delay(clamp_dly(cmd_dly));
+        }
+        return;
+    }
+    if (s_before_temp != 0U) {
+        set_radio_delay(s_before_temp);
+        s_before_temp = 0U;
+    }
     if ((flags & UWB_CAL_FLAG_APPLY) == 0U) {
         return;
     }

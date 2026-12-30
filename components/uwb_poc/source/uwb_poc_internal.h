@@ -41,6 +41,7 @@ esp_err_t uwb_poc_diag_get(uwb_diag_t *diag);
 /* Antenna-delay calibration (uwb_poc_cal.c). */
 #define UWB_CAL_FLAG_APPLY 0x01U /* RESP carries a delay the anchor must use */
 #define UWB_CAL_FLAG_SAVE 0x02U  /* delay is final, anchor may store it in flash */
+#define UWB_CAL_FLAG_TEMP 0x04U  /* RAM only: revert when a frame comes without it */
 
 uint16_t uwb_poc_cal_delay(void); /* current own delay, loads flash on first call */
 void uwb_poc_cal_follower_on_resp(uint16_t cmd_dly, uint8_t flags);

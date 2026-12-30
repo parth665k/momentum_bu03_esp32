@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UWB range logger</title>
+<style>
+  :root { color-scheme: dark; }
+  body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; margin: 0; padding: 12px; }
+  button, input { font: inherit; color: inherit; background: #21262d; border: 1px solid #30363d; border-radius: 10px; }
+  button { padding: 12px 0; touch-action: manipulation; }
+  button.on { background: #1f6feb; }
+  button:disabled { opacity: .4; }
+  .row { display: flex; gap: 8px; margin: 10px 0; align-items: center; }
+  .row > button { flex: 1; }
+  #actual { flex: 2; min-width: 0; text-align: center; font-size: 40px; padding: 12px 0; }
+  .pm { font-size: 44px; }
+  #custom { flex: 1; min-width: 0; text-align: center; padding: 12px 0; }
+  #log { width: 100%; font-size: 30px; padding: 24px 0; background: #238636; }
+  #light { width: 36px; height: 36px; border-radius: 50%; background: #484f58; flex: none; }
+  table { width: 100%; text-align: right; border-collapse: collapse; }
+  td, th { padding: 4px; border-bottom: 1px solid #30363d; }
+</style>
+</head>
+<body>
+<div class="row" id="anchors">
+  <button data-a="1">A1</button><button data-a="2">A2</button><button data-a="3">A3</button><button data-a="0">Off</button>
+</div>
+<div id="status">Connecting…</div>
+<div class="row">
+  <button class="pm" id="minus">−</button>
+  <input id="actual" type="number" step="0.01" inputmode="decimal">
+  <button class="pm" id="plus">+</button>
+</div>
+<div>Actual distance (m). Step:</div>
+<div class="row" id="steps">
+  <button data-s="5">5</button><button data-s="10">10</button><button data-s="25">25</button><button data-s="50">50</button>
+  <input id="custom" type="number" inputmode="decimal" placeholder="cm">
+</div>
+<button id="log" disabled>LOG</button>
+<div class="row"><div id="light"></div><div id="msg"></div></div>
+<table><thead><tr><th>#</th><th>A</th><th>Actual</th><th>1 s</th><th>5 s</th><th>Err cm</th></tr></thead><tbody id="rows"></tbody></table>
+<div class="row"><button id="undo">Undo last</button></div>
+<p><a href="/accuracy_summary.csv" style="color:#58a6ff">Summary CSV</a> · <a href="/accuracy_samples.csv" style="color:#58a6ff">Raw samples CSV</a></p>
+<script>
+const $ = id => document.getElementById(id);
+const load = (k, d) => { try { return localStorage.getItem(k) || d; } catch (e) { return d; } };
+const save = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+let step = +load("step", 10), recording = false;
+$("actual").value = load("actual", "1.00");
+
+function setActual(v) {
+  $("actual").value = Math.max(0.01, v).toFixed(2);
+  save("actual", $("actual").value);
+  $("light").style.background = "#484f58";
+}
+function setStep(cm) {
+  if (!(cm > 0)) return;
+  step = cm; save("step", cm);
+  for (const b of $("steps").querySelectorAll("button")) b.classList.toggle("on", +b.dataset.s === cm);
+}
+setStep(step);
+$("minus").onclick = () => setActual(+$("actual").value - step / 100);
+$("plus").onclick = () => setActual(+$("actual").value + step / 100);
+$("actual").onchange = () => setActual(+$("actual").value || 0);
+$("steps").onclick = e => { if (e.target.dataset.s) { $("custom").value = ""; setStep(+e.target.dataset.s); } };
+$("custom").onchange = () => setStep(+$("custom").value);
+
+function show(d) {
+  for (const b of $("anchors").children) b.classList.toggle("on", d.wanted === +b.dataset.a);
+  $("status").textContent = !d.wanted ? "Pick an anchor to start logging mode" :
+    !d.ready ? "Waiting for tag and A" + d.wanted + "…" :
+    "A" + d.wanted + " live " + (d.dist == null ? "-" : d.dist.toFixed(3) + " m") + " · delay " + d.dly;
+  $("log").disabled = !d.ready || d.rec != null;
+  $("undo").disabled = d.rec != null || !d.rows.length;
+  if (d.rec != null) {
+    recording = true;
+    $("light").style.background = "#d29922";
+    $("msg").textContent = "Hold still… " + Math.ceil(d.rec) + " s";
+  } else {
+    if (recording) {
+      recording = false;
+      $("light").style.background = d.message.startsWith("Saved") ? "#3fb950" : "#f85149";
+      if (navigator.vibrate) navigator.vibrate(300);
+    }
+    $("msg").textContent = d.message;
+  }
+  $("rows").innerHTML = d.rows.slice(-6).reverse().map(r => "<tr>" +
+    [r.id, r.anchor, r.actual_m, r.avg_1s_m, r.avg_5s_m, (r.err_5s_m * 100).toFixed(1)]
+      .map(v => "<td>" + v + "</td>").join("") + "</tr>").join("");
+}
+async function send(body) {
+  try {
+    const r = await fetch("/api/accuracy", body && {method: "POST",
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    show(await r.json());
+  } catch (e) { $("status").textContent = "No connection to laptop"; $("log").disabled = true; }
+}
+$("anchors").onclick = e => { if (e.target.dataset.a) send({action: "select", anchor: +e.target.dataset.a}); };
+$("log").onclick = () => { $("log").disabled = true; send({action: "start", actual: +$("actual").value}); };
+$("undo").onclick = () => send({action: "undo"});
+(async function poll() { await send(); setTimeout(poll, 300); })();
+</script>
+</body>
+</html>

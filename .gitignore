@@ -26,3 +26,4 @@ build_*/
 sdkconfig.*
 fail_*.log
 dashboard/range_log.csv
+dashboard/accuracy_*.csv

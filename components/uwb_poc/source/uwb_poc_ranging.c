@@ -30,6 +30,7 @@ static uint16_t s_last_anchor_id;
 
 /* Written from the command task, consumed by the ranging task. Off at boot. */
 static volatile bool s_survey_on;
+static volatile uint16_t s_log_anchor; /* accuracy logging, 0 = off */
 static volatile uint16_t s_pending_dly[UWB_POC_ANCHOR_COUNT + 1];
 static volatile uwb_survey_cb_t s_survey_cb;
 
@@ -725,6 +726,10 @@ static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
         if (!survey) {
             uwb_poc_cal_resp_fields(target, &cmd_dly, &cmd_flags);
         }
+        if (!survey && s_log_anchor != 0U) {
+            cmd_dly = UWB_POC_LOG_ANT_DLY;
+            cmd_flags = UWB_CAL_FLAG_TEMP;
+        }
         uwb_frame_put_u16(resp, UWB_FRAME_IDX_CMD_DLY, cmd_dly);
         resp[UWB_FRAME_IDX_CMD_FLAGS] = cmd_flags;
     }
@@ -787,7 +792,9 @@ static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
     /* Calibration needs the raw value even when a wrong delay makes it slightly negative. */
     if (!survey) uwb_poc_cal_controller_update(target, distance_m > -20.0f && distance_m <= 200.0f, distance_m, peer_dly);
 
-    if (distance_m < 0.0f || distance_m > 200.0f) {
+    /* Logging mode keeps slightly negative results for error analysis. */
+    const float min_m = (!survey && s_log_anchor != 0U) ? -20.0f : 0.0f;
+    if (distance_m < min_m || distance_m > 200.0f) {
         ESP_LOGW(TAG, "invalid range %.2f m", distance_m);
         if (!survey) uwb_poc_ranging_set_invalid();
         return false;
@@ -886,11 +893,21 @@ static void uwb_poc_ranging_task(void *arg)
     uint8_t seq = 0;
     uint16_t target = 1;
     unsigned pair = 0;
+    bool logging = false;
     static const uint8_t pairs[3][2] = {{1, 2}, {1, 3}, {2, 3}};
     while (!s_ranging_stop_requested) {
         if (s_ranging_role == UWB_ROLE_ANCHOR) {
             uwb_anchor_step();
             uwb_health_check();
+        } else if (s_log_anchor != 0U) {
+            uwb_poc_cal_reset(0); /* no tuning while logging */
+            uwb_poc_cal_follower_on_resp(UWB_POC_LOG_ANT_DLY, UWB_CAL_FLAG_TEMP);
+            logging = true;
+            const bool done = uwb_tag_step(s_log_anchor, seq++);
+            vTaskDelay(done ? pdMS_TO_TICKS(UWB_POC_TAG_SLOT_GAP_MS) : 1);
+        } else if (logging) {
+            uwb_poc_cal_follower_on_resp(0, 0); /* back to the saved delay */
+            logging = false;
         } else if (s_survey_on) {
             uwb_tag_apply_delays(&seq);
             (void)uwb_tag_survey(pairs[pair][0], pairs[pair][1], seq++);
@@ -1008,6 +1025,18 @@ esp_err_t uwb_poc_set_survey_callback(uwb_survey_cb_t cb)
 void uwb_poc_set_survey(bool on)
 {
     s_survey_on = on;
+}
+
+void uwb_poc_set_log_anchor(uint16_t anchor_id)
+{
+    if (anchor_id <= UWB_POC_ANCHOR_COUNT) {
+        s_log_anchor = anchor_id;
+    }
+}
+
+uint16_t uwb_poc_get_log_anchor(void)
+{
+    return s_log_anchor;
 }
 
 void uwb_poc_queue_delay(uint16_t node, uint16_t dly)

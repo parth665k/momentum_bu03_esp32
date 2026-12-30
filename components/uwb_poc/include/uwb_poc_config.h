@@ -55,7 +55,7 @@
 #define UWB_NODE_ANCHOR2 2
 #define UWB_NODE_ANCHOR3 3
 
-#define UWB_POC_NODE UWB_NODE_ANCHOR3 /* or UWB_NODE_ANCHOR1/2/3 for anchors */
+#define UWB_POC_NODE UWB_NODE_TAG /* or UWB_NODE_ANCHOR1/2/3 for anchors */
 
 #if UWB_POC_NODE == UWB_NODE_TAG
 #define UWB_POC_DEFAULT_ROLE UWB_ROLE_TAG
@@ -87,12 +87,7 @@
 #include "uwb_poc_secrets.h"
 #endif
 
-#ifndef UWB_POC_WIFI_SSID
-#define UWB_POC_WIFI_SSID "Airtel_Momentum"             /* 2.4 GHz network only */
-#endif
-#ifndef UWB_POC_WIFI_PASSWORD
-#define UWB_POC_WIFI_PASSWORD ""               /* empty = open network */
-#endif
+
 #ifndef UWB_POC_SERVER_IP
 #define UWB_POC_SERVER_IP "192.168.1.9"       /* laptop running dashboard/server.py */
 #endif
@@ -113,6 +108,10 @@
 #define UWB_POC_GATE_MAX_SPEED_MPS 2.0f
 #define UWB_POC_GATE_MARGIN_M 0.3f
 #define UWB_POC_GATE_RECOVER 5 /* flagged readings that agree = real change */
+
+/* Antenna delay both nodes use in accuracy-logging mode. The saved calibrated
+ * value in flash is left untouched. */
+#define UWB_POC_LOG_ANT_DLY UWB_POC_TX_ANT_DLY
 
 #define UWB_POC_ANCHOR_COUNT 3      /* the tag ranges anchors 1..3 in turn */
 #define UWB_POC_MAX_ANCHORS 8

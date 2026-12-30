@@ -811,5 +811,25 @@ byId("svTagCal").addEventListener("click", () => {
 });
 placeAnchors();
 </script>
+<div class="panel" id="accPanel">
+  <h3>Accuracy log <small id="accState"></small></h3>
+  <p><a href="/accuracy_summary.csv" download>Summary CSV</a> · <a href="/accuracy_samples.csv" download>Raw samples CSV</a></p>
+  <div style="overflow:auto;max-height:320px"><table style="width:100%;text-align:right">
+    <thead><tr><th>#</th><th>Anchor</th><th>Actual m</th><th>1 s avg</th><th>1 s err cm</th><th>5 s avg</th><th>5 s err cm</th><th>Std cm</th><th>n</th></tr></thead>
+    <tbody id="accRows"></tbody>
+  </table></div>
+</div>
+<script>
+setInterval(async () => {
+  try {
+    const d = await (await fetch("/api/accuracy")).json();
+    document.getElementById("accState").textContent = d.rec ? "recording " + d.rec.toFixed(1) + " s" : "";
+    const cm = v => (v * 100).toFixed(1);
+    document.getElementById("accRows").innerHTML = d.rows.slice().reverse().map(r =>
+      "<tr>" + [r.id, "A" + r.anchor, r.actual_m, r.avg_1s_m, r.err_1s_m === "" ? "" : cm(r.err_1s_m),
+        r.avg_5s_m, cm(r.err_5s_m), cm(r.std_5s_m), r.n_5s].map(v => "<td>" + v + "</td>").join("") + "</tr>").join("");
+  } catch (e) {}
+}, 1000);
+</script>
 </body>
 </html>

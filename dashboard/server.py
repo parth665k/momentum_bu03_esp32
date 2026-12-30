@@ -40,6 +40,8 @@ from pathlib import Path
 
 from aiohttp import web
 
+import accuracy
+
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 HIST_LEN = 1500  # readings kept per anchor for page reloads
 
@@ -141,6 +143,7 @@ def ingest(pkt, ip=None):
     except (KeyError, TypeError, ValueError):
         return
     log_row(pkt)
+    accuracy.on_packet(pkt)
     dist = pkt.get("dist")
     dist = float(dist) if isinstance(dist, (int, float)) else None
     now = time.time()
@@ -268,6 +271,12 @@ async def main():
 
     app = web.Application()
     app.add_routes([web.get("/", index), web.get("/ws", ws_handler)])
+
+    def send_tag(cmd):
+        if udp_transport is not None and tag_ip:
+            udp_transport.sendto(json.dumps(cmd).encode(), (tag_ip, cmd_port))
+
+    accuracy.setup(app, send_tag)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", args.http_port).start()

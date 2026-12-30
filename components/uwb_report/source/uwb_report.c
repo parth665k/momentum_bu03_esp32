@@ -41,6 +41,7 @@ typedef struct {
     float nlos, gap_db, pp_fp;
     float raw_m;
     bool outlier, gate_on;
+    uint16_t log_anchor;
     bool survey; /* anchor_id/tag_id hold the pair i/j */
     uint16_t dly_i;
     uint16_t dly_j;
@@ -132,6 +133,7 @@ static void on_range(const uwb_range_t *range)
         .valid = range->valid && !(gate_on && outlier),
         .outlier = outlier,
         .gate_on = gate_on,
+        .log_anchor = uwb_poc_get_log_anchor(),
         .nlos = range->nlos,
         .gap_db = range->gap_db,
         .pp_fp = range->pp_fp,
@@ -233,7 +235,7 @@ static void report_task(void *arg)
                            "\"range_ok\":%lu,\"range_bad\":%lu,"
                            "\"dly_a\":%s,\"dly_t\":%u,\"cal\":%u,"
                            "\"target\":%s,\"cal_avg\":%s,%s,"
-                           "\"raw\":%s,\"outlier\":%u,\"gate\":%u}",
+                           "\"raw\":%s,\"outlier\":%u,\"gate\":%u,\"log\":%u}",
                            (unsigned)item.anchor_id,
                            (unsigned)item.tag_id,
                            (unsigned long)item.seq,
@@ -248,7 +250,8 @@ static void report_task(void *arg)
                            quality,
                            raw,
                            (unsigned)item.outlier,
-                           (unsigned)item.gate_on);
+                           (unsigned)item.gate_on,
+                           (unsigned)item.log_anchor);
         if (len <= 0 || len >= (int)sizeof(buf)) {
             continue;
         }
@@ -269,6 +272,7 @@ static void report_task(void *arg)
  * Commands from the dashboard (UDP, JSON), accepted only from the server IP:
  *   {"cmd":"target","anchor":2,"dist":1.500}  start tuning that anchor
  *   {"cmd":"stop","anchor":2}                 stop tuning, keep current delays
+ *   {"cmd":"log","anchor":2}                  accuracy logging on anchor 2, 0 = off
  *   {"cmd":"gate","on":1}                     outlier gate on/off
  * "anchor" defaults to 1.
  */
@@ -281,6 +285,14 @@ static float cmd_number(const char *msg, const char *key, float fallback)
 
 static void handle_cmd(const char *msg)
 {
+    if (strstr(msg, "\"log\"") != NULL) {
+        const float a = cmd_number(msg, "\"anchor\"", -1.0f);
+        if (a >= 0.0f && a <= REPORT_MAX_ANCHORS) {
+            uwb_poc_set_survey(false);
+            uwb_poc_set_log_anchor((uint16_t)a);
+        }
+        return;
+    }
     if (strstr(msg, "\"gate\"") != NULL) {
         s_gate_on = cmd_number(msg, "\"on\"", 0.0f) > 0.5f;
         return;

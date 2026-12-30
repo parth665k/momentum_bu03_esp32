@@ -35,6 +35,9 @@ esp_err_t uwb_poc_get_cal(uwb_cal_t *cal);
 typedef void (*uwb_survey_cb_t)(uint16_t i, uint16_t j, float m, uint16_t dly_i, uint16_t dly_j);
 esp_err_t uwb_poc_set_survey_callback(uwb_survey_cb_t cb);
 void uwb_poc_set_survey(bool on);
+/* Accuracy logging (tag): range only this anchor, 0 = off. */
+void uwb_poc_set_log_anchor(uint16_t anchor_id);
+uint16_t uwb_poc_get_log_anchor(void);
 void uwb_poc_queue_delay(uint16_t node, uint16_t dly); /* node 0 = tag, else anchor id */
 
 #ifdef __cplusplus
