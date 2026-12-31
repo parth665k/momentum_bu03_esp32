@@ -41,6 +41,7 @@ from pathlib import Path
 from aiohttp import web
 
 import accuracy
+import ekf
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 HIST_LEN = 1500  # readings kept per anchor for page reloads
@@ -70,6 +71,12 @@ def handle_ws(m):
         log_label = str(m.get("label", "")).strip()
         print(f"LABEL = {log_label!r}", flush=True)
         broadcast({"type": "label", "label": log_label})
+        return
+    if m.get("type") == "ekf":
+        ekf.config(m)
+        return
+    if m.get("type") == "drive":
+        ekf.drive(m.get("v", 0), m.get("w", 0))
         return
     if m.get("type") == "tag_cmd":
         cmd = m.get("cmd")
@@ -137,6 +144,9 @@ def ingest(pkt, ip=None):
     if pkt.get("survey"):
         broadcast({**pkt, "type": "survey"})
         return
+    out = ekf.on_packet(pkt)
+    if out:
+        broadcast(out)
     try:
         aid = int(pkt["anchor"])
         seq = int(pkt.get("seq", 0))
@@ -277,6 +287,11 @@ async def main():
             udp_transport.sendto(json.dumps(cmd).encode(), (tag_ip, cmd_port))
 
     accuracy.setup(app, send_tag)
+    async def ekf_js(request):
+        return web.FileResponse(STATIC_DIR / "ekf.js")
+
+    app.add_routes([web.get("/ekf.js", ekf_js)])
+    ekf.start_ros()
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", args.http_port).start()

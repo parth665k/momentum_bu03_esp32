@@ -6,6 +6,7 @@ idf_component_register(
     REQUIRES
         uwb_poc
     PRIV_REQUIRES
+        esp_driver_i2c
         esp_event
         esp_netif
         esp_timer

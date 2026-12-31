@@ -41,6 +41,17 @@
 #error "Unsupported ESP-IDF target for UWB POC"
 #endif
 
+/* MPU-6050 on the LLC board (S3 tag only), header IMUGPIO1. */
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+#define UWB_POC_IMU_ENABLED 1
+#else
+#define UWB_POC_IMU_ENABLED 0
+#endif
+#define UWB_POC_IMU_PIN_SDA 8
+#define UWB_POC_IMU_PIN_SCL 9
+#define UWB_POC_IMU_ADDR 0x68
+#define UWB_POC_IMU_PERIOD_MS 20
+
 #define UWB_POC_TX_ANT_DLY 16365
 #define UWB_POC_RX_ANT_DLY 16365
 
@@ -101,13 +112,6 @@
 /* NLOS score: 0 at or below LOS_DB, 1 at or above NLOS_DB. Logged only. */
 #define UWB_POC_NLOS_GAP_LOS_DB 6.0f
 #define UWB_POC_NLOS_GAP_NLOS_DB 10.0f
-
-/* Outlier gate: flags a jump the tag could not have made. When switched on
- * (dashboard button), flagged ranges are sent as dist=null, raw is kept. */
-#define UWB_POC_GATE_DEFAULT_ON 0
-#define UWB_POC_GATE_MAX_SPEED_MPS 2.0f
-#define UWB_POC_GATE_MARGIN_M 0.3f
-#define UWB_POC_GATE_RECOVER 5 /* flagged readings that agree = real change */
 
 /* Antenna delay both nodes use in accuracy-logging mode. The saved calibrated
  * value in flash is left untouched. */

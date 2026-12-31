@@ -77,7 +77,6 @@ dialog#tagDialog[open]{display:flex;flex-direction:column;gap:8px}
   <div class="hdr-right">
     <input id="testLabel" placeholder="e.g. person blocking A1, true 2.50" size="30">
     <button type="button" id="testBtn" class="hbtn">Start test</button>
-    <button type="button" id="gateBtn" class="hbtn" disabled>Outlier gate: ?</button>
     <button type="button" id="tagOpen" class="hbtn">Tag view</button>
     <button type="button" id="calOpen" class="hbtn">Delay calibration</button>
     <span id="conn" class="pill">connecting...</span>
@@ -831,5 +830,6 @@ setInterval(async () => {
   } catch (e) {}
 }, 1000);
 </script>
+<script src="/ekf.js"></script>
 </body>
 </html>

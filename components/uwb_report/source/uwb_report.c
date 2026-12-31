@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "driver/i2c_master.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -32,6 +33,7 @@ static const char *TAG = "UWB_REPORT";
 
 typedef struct {
     uint32_t seq;
+    uint32_t t_ms; /* tag clock, same as the IMU packets */
     uint16_t anchor_id;
     uint16_t tag_id;
     float distance_m;
@@ -40,7 +42,6 @@ typedef struct {
     uint32_t range_bad;
     float nlos, gap_db, pp_fp;
     float raw_m;
-    bool outlier, gate_on;
     uint16_t log_anchor;
     bool survey; /* anchor_id/tag_id hold the pair i/j */
     uint16_t dly_i;
@@ -54,49 +55,6 @@ static uint32_t s_seq[REPORT_MAX_ANCHORS];
 static uint32_t s_ok[REPORT_MAX_ANCHORS];
 static uint32_t s_bad[REPORT_MAX_ANCHORS];
 static struct sockaddr_in s_dest;
-
-/* GATE BEGIN */
-typedef struct {
-    float m;
-    uint32_t ms;
-} gate_point_t;
-
-typedef struct {
-    gate_point_t ref, run; /* last accepted, last flagged */
-    bool has_ref;
-    unsigned n;            /* flagged readings in a row that agree */
-} gate_t;
-
-static gate_t s_gate[REPORT_MAX_ANCHORS];
-static volatile bool s_gate_on = UWB_POC_GATE_DEFAULT_ON;
-
-static bool gate_near(const gate_point_t *prev, float m, uint32_t ms)
-{
-    float dt = (float)(ms - prev->ms) / 1000.0f;
-    if (dt > 1.0f) {
-        dt = 1.0f;
-    }
-    const float diff = m - prev->m;
-    return (diff < 0.0f ? -diff : diff) <=
-           UWB_POC_GATE_MARGIN_M + UWB_POC_GATE_MAX_SPEED_MPS * dt;
-}
-
-static bool gate_is_outlier(gate_t *g, float m, uint32_t ms)
-{
-    const gate_point_t now = { m, ms };
-    if (g->has_ref && !gate_near(&g->ref, m, ms)) {
-        g->n = (g->n > 0U && gate_near(&g->run, m, ms)) ? g->n + 1U : 1U;
-        g->run = now;
-        if (g->n < UWB_POC_GATE_RECOVER) {
-            return true;
-        }
-    }
-    g->ref = now;
-    g->has_ref = true;
-    g->n = 0U;
-    return false;
-}
-/* GATE END */
 
 /* Runs in the ranging task. Must never block. */
 static void on_range(const uwb_range_t *range)
@@ -118,21 +76,17 @@ static void on_range(const uwb_range_t *range)
         s_bad[i]++;
     }
 
-    const bool gate_on = s_gate_on;
-    const bool outlier = range->valid &&
-        gate_is_outlier(&s_gate[i], range->distance_m, range->timestamp_ms);
 
     report_item_t item = {
         .seq = s_seq[i]++,
+        .t_ms = range->timestamp_ms,
         .range_ok = s_ok[i],
         .range_bad = s_bad[i],
         .anchor_id = range->anchor_id,
         .tag_id = range->tag_id,
         .distance_m = range->distance_m,
         .raw_m = range->distance_m,
-        .valid = range->valid && !(gate_on && outlier),
-        .outlier = outlier,
-        .gate_on = gate_on,
+        .valid = range->valid,
         .log_anchor = uwb_poc_get_log_anchor(),
         .nlos = range->nlos,
         .gap_db = range->gap_db,
@@ -197,7 +151,7 @@ static void report_task(void *arg)
         }
 
         char raw[16] = "null";
-        if (item.valid || item.outlier) {
+        if (item.valid) {
             snprintf(raw, sizeof(raw), "%.3f", (double)item.raw_m);
         }
 
@@ -235,7 +189,7 @@ static void report_task(void *arg)
                            "\"range_ok\":%lu,\"range_bad\":%lu,"
                            "\"dly_a\":%s,\"dly_t\":%u,\"cal\":%u,"
                            "\"target\":%s,\"cal_avg\":%s,%s,"
-                           "\"raw\":%s,\"outlier\":%u,\"gate\":%u,\"log\":%u}",
+                           "\"raw\":%s,\"log\":%u,\"t_ms\":%lu}",
                            (unsigned)item.anchor_id,
                            (unsigned)item.tag_id,
                            (unsigned long)item.seq,
@@ -249,9 +203,8 @@ static void report_task(void *arg)
                            cal_avg,
                            quality,
                            raw,
-                           (unsigned)item.outlier,
-                           (unsigned)item.gate_on,
-                           (unsigned)item.log_anchor);
+                           (unsigned)item.log_anchor,
+                           (unsigned long)item.t_ms);
         if (len <= 0 || len >= (int)sizeof(buf)) {
             continue;
         }
@@ -273,7 +226,6 @@ static void report_task(void *arg)
  *   {"cmd":"target","anchor":2,"dist":1.500}  start tuning that anchor
  *   {"cmd":"stop","anchor":2}                 stop tuning, keep current delays
  *   {"cmd":"log","anchor":2}                  accuracy logging on anchor 2, 0 = off
- *   {"cmd":"gate","on":1}                     outlier gate on/off
  * "anchor" defaults to 1.
  */
 static float cmd_number(const char *msg, const char *key, float fallback)
@@ -291,10 +243,6 @@ static void handle_cmd(const char *msg)
             uwb_poc_set_survey(false);
             uwb_poc_set_log_anchor((uint16_t)a);
         }
-        return;
-    }
-    if (strstr(msg, "\"gate\"") != NULL) {
-        s_gate_on = cmd_number(msg, "\"on\"", 0.0f) > 0.5f;
         return;
     }
     if (strstr(msg, "\"survey\"") != NULL) {
@@ -468,6 +416,108 @@ static esp_err_t wifi_start(void)
     return ESP_OK;
 }
 
+#if UWB_POC_IMU_ENABLED
+/* MPU-6050: gyro +/-500 deg/s, accel +/-2 g, 44 Hz low-pass. */
+#define IMU_TIMEOUT_MS 5
+
+static esp_err_t imu_write(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t val)
+{
+    const uint8_t b[2] = { reg, val };
+    return i2c_master_transmit(dev, b, sizeof(b), IMU_TIMEOUT_MS);
+}
+
+static esp_err_t imu_setup(i2c_master_dev_handle_t dev)
+{
+    esp_err_t ret = imu_write(dev, 0x6B, 0x01); /* wake, gyro clock */
+    if (ret == ESP_OK) ret = imu_write(dev, 0x1A, 0x03); /* low-pass */
+    if (ret == ESP_OK) ret = imu_write(dev, 0x1B, 0x08); /* gyro range */
+    if (ret == ESP_OK) ret = imu_write(dev, 0x1C, 0x00); /* accel range */
+    return ret;
+}
+
+static float imu_word(const uint8_t *p)
+{
+    return (float)(int16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+/* Runs on the Wi-Fi core. Ranging runs on the other core. */
+static void imu_task(void *arg)
+{
+    (void)arg;
+
+    const i2c_master_bus_config_t bus_cfg = {
+        .i2c_port = I2C_NUM_0,
+        .sda_io_num = UWB_POC_IMU_PIN_SDA,
+        .scl_io_num = UWB_POC_IMU_PIN_SCL,
+        .clk_source = I2C_CLK_SRC_DEFAULT,
+        .glitch_ignore_cnt = 7,
+        .flags.enable_internal_pullup = true,
+    };
+    const i2c_device_config_t dev_cfg = {
+        .dev_addr_length = I2C_ADDR_BIT_LEN_7,
+        .device_address = UWB_POC_IMU_ADDR,
+        .scl_speed_hz = 400000,
+    };
+    i2c_master_bus_handle_t bus;
+    i2c_master_dev_handle_t dev;
+    if (i2c_new_master_bus(&bus_cfg, &bus) != ESP_OK ||
+        i2c_master_bus_add_device(bus, &dev_cfg, &dev) != ESP_OK) {
+        ESP_LOGE(TAG, "IMU: I2C init failed");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    const int sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+    bool ready = false;
+    uint32_t seq = 0;
+    char buf[192];
+
+    for (;;) {
+        if (!ready) {
+            ready = imu_setup(dev) == ESP_OK;
+            if (!ready) {
+                ESP_LOGW(TAG, "IMU not found at 0x%02x, retrying", UWB_POC_IMU_ADDR);
+                (void)i2c_master_bus_reset(bus);
+                vTaskDelay(pdMS_TO_TICKS(2000));
+                continue;
+            }
+            ESP_LOGI(TAG, "IMU ready");
+            vTaskDelay(pdMS_TO_TICKS(100)); /* gyro start-up */
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(UWB_POC_IMU_PERIOD_MS));
+
+        const uint8_t reg = 0x3B;
+        uint8_t d[14];
+        const uint32_t t_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
+        if (i2c_master_transmit_receive(dev, &reg, 1, d, sizeof(d),
+                                        IMU_TIMEOUT_MS) != ESP_OK) {
+            ready = false;
+            continue;
+        }
+        if (!s_got_ip || sock < 0) {
+            continue;
+        }
+
+        /* accel in m/s^2, gyro in deg/s, sensor axes, bias not removed */
+        const float a = 9.80665f / 16384.0f;
+        const float g = 1.0f / 65.5f;
+        const int len = snprintf(buf, sizeof(buf),
+            "{\"imu\":1,\"seq\":%lu,\"t_ms\":%lu,"
+            "\"ax\":%.3f,\"ay\":%.3f,\"az\":%.3f,"
+            "\"gx\":%.2f,\"gy\":%.2f,\"gz\":%.2f}",
+            (unsigned long)seq++, (unsigned long)t_ms,
+            (double)(imu_word(&d[0]) * a), (double)(imu_word(&d[2]) * a),
+            (double)(imu_word(&d[4]) * a), (double)(imu_word(&d[8]) * g),
+            (double)(imu_word(&d[10]) * g), (double)(imu_word(&d[12]) * g));
+        if (len > 0 && len < (int)sizeof(buf)) {
+            (void)sendto(sock, buf, len, 0,
+                         (struct sockaddr *)&s_dest, sizeof(s_dest));
+        }
+    }
+}
+#endif
+
 esp_err_t uwb_report_start(void)
 {
     if (s_queue != NULL) {
@@ -504,6 +554,13 @@ esp_err_t uwb_report_start(void)
                                 CMD_TASK_PRIORITY, NULL, REPORT_TASK_CORE) != pdPASS) {
         ESP_LOGW(TAG, "command task not started, dashboard cannot set the true distance");
     }
+
+#if UWB_POC_IMU_ENABLED
+    if (xTaskCreatePinnedToCore(imu_task, "uwb_imu", 4096, NULL,
+                                CMD_TASK_PRIORITY, NULL, REPORT_TASK_CORE) != pdPASS) {
+        ESP_LOGW(TAG, "IMU task not started");
+    }
+#endif
 
     (void)uwb_poc_set_survey_callback(on_survey);
     return uwb_poc_set_range_callback(on_range);
