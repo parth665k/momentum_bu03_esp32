@@ -89,7 +89,7 @@ esp_err_t uwb_poc_apply_default_config(void)
 {
     dwt_config_t config = {
         .chan = UWB_POC_DEFAULT_CHANNEL,
-        .txPreambLength = DWT_PLEN_64,
+        .txPreambLength = DWT_PLEN_128,
         .rxPAC = DWT_PAC8,
         .txCode = 9,
         .rxCode = 9,
@@ -99,7 +99,7 @@ esp_err_t uwb_poc_apply_default_config(void)
         .phrRate = DWT_PHRRATE_STD,
         .sfdTO = 129,
         .stsMode = (dwt_sts_mode_e)(DWT_STS_MODE_1 | DWT_STS_MODE_SDC),
-        .stsLength = DWT_STS_LEN_64,
+        .stsLength = DWT_STS_LEN_128,
         .pdoaMode = DWT_PDOA_M0,
     };
 
@@ -112,7 +112,7 @@ esp_err_t uwb_poc_apply_default_config(void)
     /* Without this the first-path and power registers read 0. */
     dwt_configciadiag(DW_CIA_DIAG_LOG_ALL);
 
-    const uint16_t ant_dly = uwb_poc_cal_delay(); /* saved/tuned value, else the default */
+    const uint16_t ant_dly = uwb_poc_cal_radio_delay(); /* saved value + temperature offset */
     dwt_setrxantennadelay(ant_dly);
     dwt_settxantennadelay(ant_dly);
     dwt_configuretxrf(&(dwt_txconfig_t) {
@@ -137,7 +137,7 @@ esp_err_t uwb_poc_apply_default_config(void)
     port_set_dw_ic_spi_fastrate();
 
     ESP_LOGI(TAG,
-             "DW3000 PHY configured ch=%u rate=%u kbps plen=64 pac=8 code=9",
+             "DW3000 PHY configured ch=%u rate=%u kbps plen=128 sts=128 pac=8 code=9",
              UWB_POC_DEFAULT_CHANNEL,
              UWB_POC_DEFAULT_DATA_RATE);
     return ESP_OK;

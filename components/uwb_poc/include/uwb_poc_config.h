@@ -55,6 +55,12 @@
 #define UWB_POC_TX_ANT_DLY 16365
 #define UWB_POC_RX_ANT_DLY 16365
 
+/* Antenna delay temperature compensation. Units: delay counts per deg C
+ * (1 count = 4.69 mm). 0 = off until measured on your boards. */
+#define UWB_POC_TEMP_K_PER_C 0.0f
+#define UWB_POC_TEMP_REF_C 35.0f /* saved delays are valid at this chip temperature */
+#define UWB_POC_TEMP_PERIOD_MS 1000U
+
 #define UWB_POC_SPI_CLOCK_HZ (8 * 1000 * 1000)
 
 /*
@@ -120,7 +126,7 @@
 #define UWB_POC_ANCHOR_COUNT 3      /* the tag ranges anchors 1..3 in turn */
 #define UWB_POC_MAX_ANCHORS 8
 #define UWB_POC_CAL_ANCHOR_ID 1       /* this anchor is calibrated together with the tag */
-#define UWB_POC_TAG_SLOT_GAP_MS 20
+#define UWB_POC_TAG_SLOT_GAP_MS 5
 #define UWB_POC_DEFAULT_CHANNEL 5
 #define UWB_POC_DEFAULT_DATA_RATE 6800
 

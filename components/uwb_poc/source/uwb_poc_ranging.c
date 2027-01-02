@@ -66,7 +66,7 @@ static volatile uwb_survey_cb_t s_survey_cb;
 
 #define UWB_RX_TIMEOUT_UUS 10000U
 #define UWB_RX_AFTER_TX_DELAY_UUS 150U
-#define UWB_ANCHOR_FINAL_DELAY_US 5000U
+#define UWB_ANCHOR_FINAL_DELAY_US 2500U
 #define UWB_RANGE_WAIT_MAX_MS 50U
 #define UWB_SPEED_OF_LIGHT_MPS 299702547.0
 
@@ -541,6 +541,40 @@ static bool uwb_anchor_wait_for_req(uint8_t *seq, uint8_t *type, uint16_t *arg)
     return true;
 }
 
+static uint32_t s_sts_rejects;
+
+/* False when the STS of the last good frame scored too low to trust its
+ * timestamp. Call before the receiver is re-enabled. */
+static bool uwb_sts_ok(void)
+{
+    int16_t index = 0;
+    if (dwt_readstsquality(&index, 0) >= 0) {
+        return true;
+    }
+    s_sts_rejects++;
+    uwb_poc_diag_inc_rx_error();
+    return false;
+}
+
+/* Between exchanges only: temperature compensation and a status line. */
+static void uwb_temp_tick(void)
+{
+    static uint32_t last_ms, ticks;
+    const uint32_t now = uwb_port_get_time_ms();
+    if ((now - last_ms) < UWB_POC_TEMP_PERIOD_MS) {
+        return;
+    }
+    last_ms = now;
+
+    const float temp = uwb_read_temp_c();
+    uwb_poc_cal_set_temperature(temp);
+    if (++ticks % 10U == 0U) {
+        ESP_LOGI(TAG, "temp=%.1f C delay base=%u radio=%u sts_rejects=%lu",
+                 (double)temp, (unsigned)uwb_poc_cal_delay(),
+                 (unsigned)uwb_poc_cal_radio_delay(), (unsigned long)s_sts_rejects);
+    }
+}
+
 /*
  * Anchor: when asked by the tag, sends Poll, receives Resp, sends a delayed
  * Final with its three timestamps. The distance is computed by the tag.
@@ -615,7 +649,12 @@ static void uwb_anchor_step(void)
     const uint32_t resp_rx_ts = (uint32_t)resp_rx_ts_40;
 
     dwt_readrxdata(resp, sizeof(resp), 0);
+    const bool resp_sts_ok = uwb_sts_ok();
     dwt_writesysstatuslo(status & SYS_STATUS_ALL_RX_GOOD);
+    if (!resp_sts_ok) {
+        uwb_poc_ranging_set_invalid();
+        return;
+    }
 
 if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, seq)) {
     ESP_LOGW(TAG,
@@ -633,10 +672,10 @@ if (!uwb_frame_matches(resp, UWB_FRAME_TYPE_RESP, seq)) {
     const uint16_t tag_id = uwb_frame_get_u16(resp, UWB_FRAME_IDX_TAG_ID);
     const uint16_t cmd_dly = uwb_frame_get_u16(resp, UWB_FRAME_IDX_CMD_DLY);
     const uint8_t cmd_flags = resp[UWB_FRAME_IDX_CMD_FLAGS];
-    const uint16_t my_dly = uwb_poc_cal_delay(); /* delay used for this whole exchange */
+    const uint16_t my_dly = uwb_poc_cal_delay(); /* reported to the tag's calibration */
     /* DX_TIME is bits 39:8 of the 40-bit clock, which is the same unit as US_TO_DTU(). Shift first, then add. */
     const uint32_t final_tx_time = (uint32_t)(resp_rx_ts_40 >> 8) + US_TO_DTU(UWB_ANCHOR_FINAL_DELAY_US);
-    const uint32_t final_tx_ts = (uint32_t)((((uint64_t)(final_tx_time & 0xFFFFFFFEUL)) << 8) + my_dly);
+    const uint32_t final_tx_ts = (uint32_t)((((uint64_t)(final_tx_time & 0xFFFFFFFEUL)) << 8) + uwb_poc_cal_radio_delay());
     uwb_frame_init(final,
                    UWB_FRAME_TYPE_FINAL,
                    seq,
@@ -706,7 +745,12 @@ static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
 
     dwt_readrxdata(poll, sizeof(poll), 0);
     uwb_read_rx_quality();
+    const bool poll_sts_ok = uwb_sts_ok();
     dwt_writesysstatuslo(status & SYS_STATUS_ALL_RX_GOOD);
+    if (!poll_sts_ok) {
+        if (!survey) uwb_poc_ranging_set_invalid();
+        return false;
+    }
 
     if (!uwb_frame_matches(poll, UWB_FRAME_TYPE_POLL, seq) ||
         uwb_frame_get_u16(poll, UWB_FRAME_IDX_ANCHOR_ID) != target) {
@@ -754,7 +798,12 @@ static bool uwb_exchange(uint16_t target, uint8_t seq, bool survey,
 
     dwt_readrxdata(final, sizeof(final), 0);
     uwb_read_rx_quality();
+    const bool final_sts_ok = uwb_sts_ok();
     dwt_writesysstatuslo(status & SYS_STATUS_ALL_RX_GOOD);
+    if (!final_sts_ok) {
+        if (!survey) uwb_poc_ranging_set_invalid();
+        return false;
+    }
 
     if (!uwb_frame_matches(final, UWB_FRAME_TYPE_FINAL, seq) ||
         uwb_frame_get_u16(final, UWB_FRAME_IDX_ANCHOR_ID) != target) {
@@ -920,6 +969,7 @@ static void uwb_poc_ranging_task(void *arg)
             vTaskDelay(done ? pdMS_TO_TICKS(UWB_POC_TAG_SLOT_GAP_MS) : 1);
         }
         uwb_link_watchdog();
+        uwb_temp_tick();
     }
 
     dwt_forcetrxoff();

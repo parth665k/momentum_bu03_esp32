@@ -121,11 +121,33 @@ uint16_t uwb_poc_cal_delay(void)
     return s_dly;
 }
 
+static int32_t s_temp_offset; /* counts added to s_dly in the radio */
+
+uint16_t uwb_poc_cal_radio_delay(void)
+{
+    return (uint16_t)((int32_t)uwb_poc_cal_delay() + s_temp_offset);
+}
+
+static void write_radio_delay(void)
+{
+    const uint16_t d = uwb_poc_cal_radio_delay();
+    dwt_setrxantennadelay(d);
+    dwt_settxantennadelay(d);
+}
+
 static void set_radio_delay(uint16_t d)
 {
     s_dly = d;
-    dwt_setrxantennadelay(d);
-    dwt_settxantennadelay(d);
+    write_radio_delay();
+}
+
+void uwb_poc_cal_set_temperature(float temp_c)
+{
+    const int32_t offset = (int32_t)lroundf(UWB_POC_TEMP_K_PER_C * (temp_c - UWB_POC_TEMP_REF_C));
+    if (offset != s_temp_offset) {
+        s_temp_offset = offset;
+        write_radio_delay();
+    }
 }
 
 static void save_own(void)

@@ -43,7 +43,9 @@ esp_err_t uwb_poc_diag_get(uwb_diag_t *diag);
 #define UWB_CAL_FLAG_SAVE 0x02U  /* delay is final, anchor may store it in flash */
 #define UWB_CAL_FLAG_TEMP 0x04U  /* RAM only: revert when a frame comes without it */
 
-uint16_t uwb_poc_cal_delay(void); /* current own delay, loads flash on first call */
+uint16_t uwb_poc_cal_delay(void); /* own delay at the reference temperature */
+uint16_t uwb_poc_cal_radio_delay(void); /* value in the radio, temperature corrected */
+void uwb_poc_cal_set_temperature(float temp_c); /* ranging task only */
 void uwb_poc_cal_follower_on_resp(uint16_t cmd_dly, uint8_t flags);
 void uwb_poc_cal_resp_fields(uint16_t anchor_id, uint16_t *cmd_dly, uint8_t *flags);
 void uwb_poc_cal_reset(uint16_t anchor_id); /* 0 = all; ranging task only */
